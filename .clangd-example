@@ -1,0 +1,5 @@
+CompileFlags:
+  Add: [
+    -I/<path-to-repo>/grad-tape/include,
+    -I/<path-to-repo>/grad-tape/src,
+  ]
