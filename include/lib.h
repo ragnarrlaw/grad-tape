@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <math.h>
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -12,6 +13,7 @@
 #include <unistd.h>
 
 #define MAX_DIMS 8
+#define MAX_PARENTS_PER_NODE 4
 #define ALIGNMENT_WIDTH 32
 
 struct rand_state;
@@ -38,11 +40,11 @@ typedef uint8_t tensor_flag;
 
 struct tensor {
 	struct storage *st;
-	float *data_prt;
+	float *data_ptr;
 	size_t n_elements;
 	size_t ndims;
-	size_t *dims;
-	size_t *strides;
+	size_t dims[MAX_DIMS];
+	size_t strides[MAX_DIMS];
 	tensor_flag flags;
 };
 
@@ -61,8 +63,7 @@ enum operation {
 struct node {
 	struct tensor *data;
 	struct tensor *gradients;
-	struct node *left;
-	struct node *right;
+	struct node *parents[MAX_PARENTS_PER_NODE];
 	enum operation op;
 };
 
@@ -112,9 +113,9 @@ struct tensor *tensor_init_rand_kaiming_uniform(struct rand_state *rs, int ndims
 struct tensor *tensor_init_rand_kaiming_normal(struct rand_state *rs, int ndims, const size_t *dims);
 struct tensor *tensor_init_rand_glorot_uniform(struct rand_state *rs, int ndims, const size_t *dims);
 struct tensor *tensor_init_rand_glorot_normal(struct rand_state *rs, int ndims, const size_t *dims);
-struct tensor *tensor_clone(struct tensor *src);
-struct tensor *tensor_copy(struct tensor *src);
-struct tensor *tensor_copy_to(struct tensor *src, struct tensor *dst);
-struct tensor *tensor_wrap(float *block, size_t size, size_t ndims, size_t *dims, size_t *strides);
-struct tensor *tensor_free(struct tensor *t);
+struct tensor *tensor_clone(const struct tensor *src);
+struct tensor *tensor_copy(const struct tensor *src);
+void tensor_copy_to(const struct tensor *src, struct tensor *dst);
+struct tensor *tensor_wrap(float *block, size_t n_elements, size_t size, size_t ndims, size_t *dims, size_t *strides);
+void tensor_free(struct tensor *t);
 #endif // !LIB_H
