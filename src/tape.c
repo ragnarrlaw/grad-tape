@@ -1,32 +1,6 @@
 #include "../include/lib.h"
 #include <stddef.h>
 
-enum operation {
-	ADD,
-	MUL,
-	SUB,
-	DIV,
-	LEAF, // for nodes with no parents
-	RELU,
-	TANH,
-	MSE,
-	SIGMOID,
-};
-
-struct node {
-	struct tensor *data;
-	struct tensor *gradients;
-	struct node *left;
-	struct node *right;
-	enum operation op;
-};
-
-struct tape {
-	struct node **list;
-	size_t capacity;
-	size_t length;
-};
-
 struct tape *tape_init(size_t capacity);
 void tape_add_node(struct tape *t, struct node *n);
 void tape_free(struct tape *t);
