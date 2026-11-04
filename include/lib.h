@@ -3,6 +3,7 @@
 
 #include <fcntl.h>
 #include <math.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -18,6 +19,58 @@ struct storage;
 struct tensor;
 struct tape;
 struct node;
+
+typedef uint8_t storage_flag;
+typedef float *(*block_alloc_fn)(size_t size);
+typedef void (*block_dealloc_fn)(float *ptr);
+
+struct storage {
+	float *block_ptr;
+	size_t n_elements; // number of elements
+	size_t size;	   // size of the allocated block
+	atomic_int refs;
+	storage_flag flags;
+	block_alloc_fn alloc_fn;
+	block_dealloc_fn dealloc_fn;
+};
+
+typedef uint8_t tensor_flag;
+
+struct tensor {
+	struct storage *st;
+	float *data_prt;
+	size_t n_elements;
+	size_t ndims;
+	size_t *dims;
+	size_t *strides;
+	tensor_flag flags;
+};
+
+enum operation {
+	ADD,
+	MUL,
+	SUB,
+	DIV,
+	LEAF, // for nodes with no parents
+	RELU,
+	TANH,
+	MSE,
+	SIGMOID,
+};
+
+struct node {
+	struct tensor *data;
+	struct tensor *gradients;
+	struct node *left;
+	struct node *right;
+	enum operation op;
+};
+
+struct tape {
+	struct node **list;
+	size_t capacity;
+	size_t length;
+};
 
 struct tape *tape_init(size_t capacity);
 void tape_add_node(struct tape *t, struct node *n);
@@ -43,9 +96,8 @@ void rng_linear_block_fill_uniform_f32(struct rand_state *r, float *dst, size_t 
 void rng_linear_block_fill_normal_f32(struct rand_state *r, float *dst, size_t n, float mean, float stddev);
 void rng_shuffle_float_array(struct rand_state *r, float *arr, size_t n);
 
-struct storage *storage_init(size_t n_elements);
-void storage_free(struct storage *s);
-struct storage *storage_wrap(void *ptr, size_t n_elements, size_t size);
+struct storage *storage_init(size_t size);
+struct storage *storage_wrap(float *ptr, size_t n_elements, size_t size);
 struct storage *storage_retain(struct storage *s);
 void storage_release(struct storage *s);
 
