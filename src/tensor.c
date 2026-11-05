@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #define FLAG_TENSOR_CONTIGUOUS (1u << 0) // 0x01 (0000 0001)
 #define FLAG_TENSOR_VIEW (1u << 1)		 // 0x01 (0000 0010)
@@ -33,8 +34,19 @@ size_t calculate_total_elements(const size_t ndims, const size_t *dims) {
 	return total;
 }
 
-void unroll_flat_index(const size_t index, const size_t ndims, const size_t *dims, size_t *decoded) {
-	// TODO:
+void unroll_flat_index(const size_t index, const size_t ndims, const size_t *dims, size_t *out_index) {
+	assert(ndims && "number of dimensions set to zero");
+	assert(dims && "dimensions set to NULL");
+	assert(out_index && "index output is set to NULL");
+	for (size_t i = ndims; i-- > 0;) {
+		assert(dims[i] && "zero dimension detected in the list of dimensions");
+	}
+	size_t remaining = index;
+	for (size_t i = ndims; i-- > 0;) {
+		out_index[i] = remaining % dims[i];
+		remaining = remaining / dims[i];
+	}
+	assert(remaining == 0 && "index given is out of bounds");
 }
 
 struct tensor *tensor_init(const size_t ndims, const size_t *dims) {
