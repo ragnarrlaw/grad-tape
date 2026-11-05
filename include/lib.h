@@ -48,6 +48,8 @@ struct tensor {
 	tensor_flag flags;
 };
 
+typedef float (*tensor_elem_op_fn)(float element);
+
 enum operation {
 	ADD,
 	MUL,
@@ -109,13 +111,36 @@ struct tensor *tensor_one(const size_t ndims, const size_t *dims);
 struct tensor *tensor_eye(const size_t ndims, const size_t *dims);
 struct tensor *tensor_init_rand_uniform(struct rand_state *rs, size_t ndims, const size_t *dims, float min, float max);
 struct tensor *tensor_init_rand_normal(struct rand_state *rs, size_t ndims, const size_t *dims, float mean, float stddev);
-struct tensor *tensor_init_rand_kaiming_uniform(struct rand_state *rs, int ndims, const size_t *dims);
-struct tensor *tensor_init_rand_kaiming_normal(struct rand_state *rs, int ndims, const size_t *dims);
-struct tensor *tensor_init_rand_glorot_uniform(struct rand_state *rs, int ndims, const size_t *dims);
-struct tensor *tensor_init_rand_glorot_normal(struct rand_state *rs, int ndims, const size_t *dims);
+struct tensor *tensor_init_rand_kaiming_uniform(struct rand_state *rs, size_t ndims, const size_t *dims);
+struct tensor *tensor_init_rand_kaiming_normal(struct rand_state *rs, size_t ndims, const size_t *dims);
+struct tensor *tensor_init_rand_glorot_uniform(struct rand_state *rs, size_t ndims, const size_t *dims);
+struct tensor *tensor_init_rand_glorot_normal(struct rand_state *rs, size_t ndims, const size_t *dims);
 struct tensor *tensor_clone(const struct tensor *src);
 struct tensor *tensor_copy(const struct tensor *src);
 void tensor_copy_to(const struct tensor *src, struct tensor *dst);
 struct tensor *tensor_wrap(float *block, size_t n_elements, size_t size, size_t ndims, size_t *dims, size_t *strides);
 void tensor_free(struct tensor *t);
+
+void tensor_add(const struct tensor *a, const struct tensor *b, const struct tensor *out);
+void tensor_sub(const struct tensor *a, const struct tensor *b, const struct tensor *out);
+void tensor_mul(const struct tensor *a, const struct tensor *b, const struct tensor *out);
+void tensor_div(const struct tensor *a, const struct tensor *b, const struct tensor *out);
+void tensor_elem_op(const tensor *a, tensor *out, tensor_elem_op_fn fn);
+
+void tensor_add_scalar(const struct tensor *a, float val, struct tensor *out);
+void tensor_sub_scalar(const struct tensor *a, float val, struct tensor *out);
+void tensor_div_scalar(const struct tensor *a, float val, struct tensor *out);
+void tensor_mul_scalar(const struct tensor *a, float val, struct tensor *out);
+
+struct tensor *tensor_sum_along_axis(const struct tensor *a, size_t axis);
+struct tensor *tensor_sum_along_axis_and_copy_to(const struct tensor *src, size_t axis, struct tensor *dst);
+
+void matrix_mat_mul(const struct tensor *a, const struct tensor *b, struct tensor *out);
+
+struct tensor *tensor_view(const struct tensor *a, const size_t ndims, const size_t *dims, const size_t *strides);
+struct tensor *tensor_reshape(const struct tensor *a, const size_t ndims, const size_t *dims);
+void tensor_transpose(const struct tensor *a, const tensor *out);
+struct tensor *tensor_flatten(const struct tensor *a);
+struct tensor *tensor_slice(const struct tensor *a, const size_t *starts, const size_t *ends, const size_t *steps);
+
 #endif // !LIB_H
