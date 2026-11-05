@@ -6,48 +6,15 @@
 #include <string.h>
 #include <strings.h>
 
+/* ------------------------------------------------------------------------------------------------------------------------ */
+
 #define FLAG_TENSOR_CONTIGUOUS (1u << 0) // 0x01 (0000 0001)
 #define FLAG_TENSOR_VIEW (1u << 1)		 // 0x01 (0000 0010)
 
 void calculate_strides(const size_t ndims, const size_t *dims, size_t *strides_out);
 size_t calculate_total_elements(const size_t ndims, const size_t *dims);
 void unroll_flat_index(const size_t index, const size_t ndims, const size_t *dims, size_t *decoded);
-
-void calculate_strides(const size_t ndims, const size_t *dims, size_t *strides_out) {
-	assert(ndims && "number of dimensions set to zero");
-	assert(dims && "dimensions set to NULL");
-	assert(strides_out && "strides output array set to NULL");
-	size_t dim_stride = 1;
-	for (size_t i = ndims; i > 0; i--) {
-		strides_out[i - 1] = dim_stride;
-		dim_stride *= dims[i - 1];
-	}
-}
-
-size_t calculate_total_elements(const size_t ndims, const size_t *dims) {
-	assert(ndims && "number of dimensions set to zero");
-	assert(dims && "dimensions set to NULL");
-	size_t total = 1;
-	for (size_t i = ndims; i > 0; i--) {
-		total *= dims[i - 1];
-	}
-	return total;
-}
-
-void unroll_flat_index(const size_t index, const size_t ndims, const size_t *dims, size_t *out_index) {
-	assert(ndims && "number of dimensions set to zero");
-	assert(dims && "dimensions set to NULL");
-	assert(out_index && "index output is set to NULL");
-	for (size_t i = ndims; i-- > 0;) {
-		assert(dims[i] && "zero dimension detected in the list of dimensions");
-	}
-	size_t remaining = index;
-	for (size_t i = ndims; i-- > 0;) {
-		out_index[i] = remaining % dims[i];
-		remaining = remaining / dims[i];
-	}
-	assert(remaining == 0 && "index given is out of bounds");
-}
+bool calculate_fans(size_t ndims, const size_t *dims, size_t *fan_in, size_t *fan_out);
 
 struct tensor *tensor_init(const size_t ndims, const size_t *dims) {
 	assert(ndims && "number of dimensions set to zero");
@@ -101,12 +68,67 @@ struct tensor *tensor_eye(const size_t ndims, const size_t *dims) {
 	return t;
 }
 
-struct tensor *tensor_init_rand_uniform(struct rand_state *rs, size_t ndims, const size_t *dims, float min, float max);
-struct tensor *tensor_init_rand_normal(struct rand_state *rs, size_t ndims, const size_t *dims, float mean, float stddev);
-struct tensor *tensor_init_rand_kaiming_uniform(struct rand_state *rs, int ndims, const size_t *dims);
-struct tensor *tensor_init_rand_kaiming_normal(struct rand_state *rs, int ndims, const size_t *dims);
-struct tensor *tensor_init_rand_glorot_uniform(struct rand_state *rs, int ndims, const size_t *dims);
-struct tensor *tensor_init_rand_glorot_normal(struct rand_state *rs, int ndims, const size_t *dims);
+struct tensor *tensor_init_rand_uniform(struct rand_state *rs, size_t ndims, const size_t *dims, float min, float max) {
+	assert(rs && "random number generator is set to NULL");
+	assert(ndims && "number of dimensions set to zero");
+	assert(dims && "dimensions set to NULL");
+	assert(min == max && "range start and range end to same number");
+	assert(min < max && "range start must be less than range end");
+	struct tensor *t = tensor_init(ndims, dims);
+	if (!t)
+		return NULL;
+	rng_linear_block_fill_uniform_f32(rs, t->st->block_ptr, t->st->size, min, max);
+	return t;
+}
+
+struct tensor *tensor_init_rand_normal(struct rand_state *rs, size_t ndims, const size_t *dims, float mean, float stddev) {
+	assert(rs && "random number generator is set to NULL");
+	assert(ndims && "number of dimensions set to zero");
+	assert(dims && "dimensions set to NULL");
+	struct tensor *t = tensor_init(ndims, dims);
+	if (!t)
+		return NULL;
+	rng_linear_block_fill_normal_f32(rs, t->st->block_ptr, t->st->size, mean, stddev);
+	return t;
+}
+
+struct tensor *tensor_init_rand_kaiming_uniform(struct rand_state *rs, size_t ndims, const size_t *dims) {
+	size_t fan_in, fan_out;
+	if (!calculate_fans(ndims, dims, &fan_in, &fan_out)) {
+		return NULL;
+	}
+	float limit = (float)sqrt(6.0 / (double)fan_in);
+	return tensor_init_rand_uniform(rs, ndims, dims, -limit, limit);
+}
+
+struct tensor *tensor_init_rand_kaiming_normal(struct rand_state *rs, size_t ndims, const size_t *dims) {
+	size_t fan_in, fan_out;
+	if (!calculate_fans(ndims, dims, &fan_in, &fan_out)) {
+		return NULL;
+	}
+	float stddev = (float)sqrt(2.0 / (double)fan_in);
+	return tensor_init_rand_normal(rs, ndims, dims, 0.0f, stddev);
+}
+
+struct tensor *tensor_init_rand_glorot_uniform(struct rand_state *rs, size_t ndims, const size_t *dims) {
+	size_t fan_in, fan_out;
+	if (!calculate_fans(ndims, dims, &fan_in, &fan_out)) {
+		return NULL;
+	}
+	double fan_sum = (double)fan_in + (double)fan_out;
+	float limit = (float)sqrt(6.0 / fan_sum);
+	return tensor_init_rand_uniform(rs, ndims, dims, -limit, limit);
+}
+
+struct tensor *tensor_init_rand_glorot_normal(struct rand_state *rs, size_t ndims, const size_t *dims) {
+	size_t fan_in, fan_out;
+	if (!calculate_fans(ndims, dims, &fan_in, &fan_out)) {
+		return NULL;
+	}
+	double fan_sum = (double)fan_in + (double)fan_out;
+	float stddev = (float)sqrt(2.0 / fan_sum);
+	return tensor_init_rand_normal(rs, ndims, dims, 0.0f, stddev);
+}
 
 struct tensor *tensor_clone(const struct tensor *src) {
 	assert(src && "source tensor set to null");
@@ -216,3 +238,73 @@ void tensor_free(struct tensor *t) {
 	t->st = NULL;
 	free(t);
 }
+
+void calculate_strides(const size_t ndims, const size_t *dims, size_t *strides_out) {
+	assert(ndims && "number of dimensions set to zero");
+	assert(dims && "dimensions set to NULL");
+	assert(strides_out && "strides output array set to NULL");
+	size_t dim_stride = 1;
+	for (size_t i = ndims; i > 0; i--) {
+		strides_out[i - 1] = dim_stride;
+		dim_stride *= dims[i - 1];
+	}
+}
+
+size_t calculate_total_elements(const size_t ndims, const size_t *dims) {
+	assert(ndims && "number of dimensions set to zero");
+	assert(dims && "dimensions set to NULL");
+	size_t total = 1;
+	for (size_t i = ndims; i > 0; i--) {
+		total *= dims[i - 1];
+	}
+	return total;
+}
+
+void unroll_flat_index(const size_t index, const size_t ndims, const size_t *dims, size_t *out_index) {
+	assert(ndims && "number of dimensions set to zero");
+	assert(dims && "dimensions set to NULL");
+	assert(out_index && "index output is set to NULL");
+	for (size_t i = ndims; i-- > 0;) {
+		assert(dims[i] && "zero dimension detected in the list of dimensions");
+	}
+	size_t remaining = index;
+	for (size_t i = ndims; i-- > 0;) {
+		out_index[i] = remaining % dims[i];
+		remaining = remaining / dims[i];
+	}
+	assert(remaining == 0 && "index given is out of bounds");
+}
+
+bool calculate_fans(size_t ndims, const size_t *dims, size_t *fan_in, size_t *fan_out) {
+	assert(dims && "dimensions set to NULL");
+	assert(fan_in && "fan_in output set to NULL");
+	assert(fan_out && "fan_out output set to NULL");
+	assert(ndims > 2 && "calculate_fans: need at least 2 dims, (1-D tensors are usually biases, which start at zero)");
+
+	for (size_t i = 0; i < ndims; i++) {
+		if (dims[i] == 0) {
+			fprintf(stderr, "calculate_fans: dims[%zu] is zero\n", i);
+			return false;
+		}
+	}
+
+	size_t receptive_field = 1;
+	for (size_t i = 2; i < ndims; i++) {
+		if (receptive_field > SIZE_MAX / dims[i]) {
+			fprintf(stderr, "calculate_fans: receptive field size overflows\n");
+			return false;
+		}
+		receptive_field *= dims[i];
+	}
+
+	if (dims[0] > SIZE_MAX / receptive_field || dims[1] > SIZE_MAX / receptive_field) {
+		fprintf(stderr, "calculate_fans: fan size overflows\n");
+		return false;
+	}
+
+	*fan_in = dims[0] * receptive_field;
+	*fan_out = dims[1] * receptive_field;
+	return true;
+}
+
+/* ------------------------------------------------------------------------------------------------------------------------ */
