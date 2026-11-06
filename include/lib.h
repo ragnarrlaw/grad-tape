@@ -125,7 +125,7 @@ void tensor_add(const struct tensor *a, const struct tensor *b, const struct ten
 void tensor_sub(const struct tensor *a, const struct tensor *b, const struct tensor *out);
 void tensor_mul(const struct tensor *a, const struct tensor *b, const struct tensor *out);
 void tensor_div(const struct tensor *a, const struct tensor *b, const struct tensor *out);
-void tensor_elem_op(const tensor *a, tensor *out, tensor_elem_op_fn fn);
+void tensor_elem_op(const struct tensor *a, struct tensor *out, tensor_elem_op_fn fn);
 
 void tensor_add_scalar(const struct tensor *a, float val, struct tensor *out);
 void tensor_sub_scalar(const struct tensor *a, float val, struct tensor *out);
@@ -139,8 +139,10 @@ void matrix_mat_mul(const struct tensor *a, const struct tensor *b, struct tenso
 
 struct tensor *tensor_view(const struct tensor *a, const size_t ndims, const size_t *dims, const size_t *strides);
 struct tensor *tensor_reshape(const struct tensor *a, const size_t ndims, const size_t *dims);
-void tensor_transpose(const struct tensor *a, const tensor *out);
+struct tensor *tensor_transpose(const struct tensor *a, struct tensor *out);
 struct tensor *tensor_flatten(const struct tensor *a);
 struct tensor *tensor_slice(const struct tensor *a, const size_t *starts, const size_t *ends, const size_t *steps);
+struct tensor *tensor_expand(const struct tensor *src, size_t ndims, const size_t *dims);
+void compute_broadcast_tensor_shape(const struct tensor *a, const struct tensor *b, size_t *out_ndims, size_t *out_dims);
 
 #endif // !LIB_H
