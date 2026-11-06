@@ -1,4 +1,6 @@
 bin/
 out/
 .clangd
+.idea
+.code
 
