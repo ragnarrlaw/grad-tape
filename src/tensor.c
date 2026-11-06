@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -244,9 +245,9 @@ void calculate_strides(const size_t ndims, const size_t *dims, size_t *strides_o
 	assert(dims && "dimensions set to NULL");
 	assert(strides_out && "strides output array set to NULL");
 	size_t dim_stride = 1;
-	for (size_t i = ndims; i > 0; i--) {
-		strides_out[i - 1] = dim_stride;
-		dim_stride *= dims[i - 1];
+	for (size_t i = ndims; i-- > 0;) {
+		strides_out[i] = dim_stride;
+		dim_stride *= dims[i];
 	}
 }
 
@@ -254,8 +255,8 @@ size_t calculate_total_elements(const size_t ndims, const size_t *dims) {
 	assert(ndims && "number of dimensions set to zero");
 	assert(dims && "dimensions set to NULL");
 	size_t total = 1;
-	for (size_t i = ndims; i > 0; i--) {
-		total *= dims[i - 1];
+	for (size_t i = ndims; i-- > 0;) {
+		total *= dims[i];
 	}
 	return total;
 }
@@ -305,6 +306,115 @@ bool calculate_fans(size_t ndims, const size_t *dims, size_t *fan_in, size_t *fa
 	*fan_in = dims[0] * receptive_field;
 	*fan_out = dims[1] * receptive_field;
 	return true;
+}
+
+/* ------------------------------------------------------------------------------------------------------------------------ */
+
+void tensor_add(const struct tensor *a, const struct tensor *b, const struct tensor *out) {}
+
+void tensor_sub(const struct tensor *a, const struct tensor *b, const struct tensor *out);
+void tensor_mul(const struct tensor *a, const struct tensor *b, const struct tensor *out);
+void tensor_div(const struct tensor *a, const struct tensor *b, const struct tensor *out);
+void tensor_elem_op(const struct tensor *a, struct tensor *out, tensor_elem_op_fn fn);
+
+void tensor_add_scalar(const struct tensor *a, float val, struct tensor *out);
+void tensor_sub_scalar(const struct tensor *a, float val, struct tensor *out);
+void tensor_div_scalar(const struct tensor *a, float val, struct tensor *out);
+void tensor_mul_scalar(const struct tensor *a, float val, struct tensor *out);
+
+struct tensor *tensor_sum_along_axis(const struct tensor *a, size_t axis);
+struct tensor *tensor_sum_along_axis_and_copy_to(const struct tensor *src, size_t axis, struct tensor *dst);
+
+void matrix_mat_mul(const struct tensor *a, const struct tensor *b, struct tensor *out) {}
+
+struct tensor *tensor_view(const struct tensor *a, const size_t ndims, const size_t *dims, const size_t *strides) { return NULL; }
+struct tensor *tensor_reshape(const struct tensor *a, const size_t ndims, const size_t *dims) { return NULL; }
+struct tensor *tensor_transpose(const struct tensor *a, struct tensor *out) { return NULL; }
+struct tensor *tensor_flatten(const struct tensor *a) { return NULL; }
+struct tensor *tensor_slice(const struct tensor *a, const size_t *starts, const size_t *ends, const size_t *steps) { return NULL; }
+
+struct tensor *tensor_expand(const struct tensor *src, size_t ndims, const size_t *dims) {
+	assert(src && "source tensor set to NULL");
+	assert(ndims && "number of dimensions set to zero");
+	assert(ndims <= MAX_DIMS && "number of dimensions exceed the maximum number of dimensions");
+	assert(ndims >= src->ndims && "tensors can not be expanded, number of dimensions is less than the tensor dimensions");
+	assert(dims && "dimensions set to zero");
+
+	size_t resulting_ndims = ndims;
+	size_t resulting_dims[MAX_DIMS] = {0};
+	size_t missing_ndims = ndims - src->ndims;
+	size_t resulting_strides[MAX_DIMS] = {0};
+
+	for (size_t i = resulting_ndims; i-- > 0;) {
+		if (i < missing_ndims) {
+			resulting_dims[i] = dims[i];
+			resulting_strides[i] = 0;
+		} else {
+			size_t j = i - missing_ndims;
+			if (src->dims[j] == dims[i]) {
+				resulting_dims[i] = src->dims[j];
+				resulting_strides[i] = src->strides[j];
+			} else if (src->dims[j] == 1) {
+				resulting_dims[i] = dims[i];
+				resulting_strides[i] = 0;
+			} else {
+				fprintf(stderr, "tensor cannot be expanded, conflicting dimensions\n");
+				return NULL;
+			}
+		}
+	}
+
+	struct tensor *t = (struct tensor *)calloc(1, sizeof(struct tensor));
+	if (!t)
+		return NULL;
+	t->data_ptr = src->data_ptr;
+	t->flags = FLAG_TENSOR_VIEW | (src->flags & ~FLAG_TENSOR_CONTIGUOUS);
+	t->ndims = resulting_ndims;
+	memcpy(t->dims, resulting_dims, sizeof(size_t) * MAX_DIMS);
+	memcpy(t->strides, resulting_strides, sizeof(size_t) * MAX_DIMS);
+	t->n_elements = calculate_total_elements(resulting_ndims, resulting_dims);
+	t->st = storage_retain(src->st);
+	if (!t->st) {
+		free(t);
+		return NULL;
+	}
+	return t;
+}
+
+void compute_broadcast_tensor_shape(const struct tensor *a, const struct tensor *b, size_t *out_ndims, size_t *out_dims) {
+	assert(a && "tensor a set to NULL");
+	assert(b && "tensor b set to NULL");
+	assert(out_ndims && "number of dimensions output set to NULL");
+	assert(out_dims && "output dimensions set to NULL");
+
+	size_t result_ndims = a->ndims > b->ndims ? a->ndims : b->ndims;
+	size_t result_dims[MAX_DIMS] = {0};
+	size_t result_missing_ndims = a->ndims < b->ndims ? b->ndims - a->ndims : a->ndims - b->ndims;
+
+	const size_t *tmp_max_dims = a->ndims >= b->ndims ? a->dims : b->dims;
+	const size_t *tmp_min_dims = a->ndims < b->ndims ? a->dims : b->dims;
+
+	for (size_t i = result_ndims; i-- > 0;) {
+		if (i < result_missing_ndims) {
+			result_dims[i] = tmp_max_dims[i];
+		} else {
+			size_t j = i - result_missing_ndims;
+			if (tmp_min_dims[j] == tmp_max_dims[i]) {
+				result_dims[i] = tmp_min_dims[j];
+			} else if (tmp_min_dims[j] == 1) {
+				result_dims[i] = tmp_max_dims[i];
+			} else if (tmp_max_dims[i] == 1) {
+				result_dims[i] = tmp_min_dims[j];
+			} else {
+				fprintf(stderr, "tensor cannot be broadcasted, conflicting dimensions\n");
+				*out_ndims = 0;
+				memset(out_dims, 0, MAX_DIMS * sizeof(size_t));
+				return;
+			}
+		}
+	}
+	*out_ndims = result_ndims;
+	memcpy(out_dims, result_dims, MAX_DIMS * sizeof(size_t));
 }
 
 /* ------------------------------------------------------------------------------------------------------------------------ */
