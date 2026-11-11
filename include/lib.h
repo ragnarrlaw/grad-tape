@@ -1,54 +1,53 @@
 #ifndef LIB_H
 #define LIB_H
 
-#include <fcntl.h>
-#include <math.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <time.h>
-#include <unistd.h>
 
 #define MAX_DIMS 8
 #define MAX_PARENTS_PER_NODE 4
-#define ALIGNMENT_WIDTH 32
+#define TENSOR_ERROR_MESSAGE_LENGTH 1024
 
 struct rand_state;
 struct storage;
 struct tensor;
 struct tape;
 struct node;
+struct tensor_error;
 
-typedef uint8_t storage_flag;
-typedef float *(*block_alloc_fn)(size_t size);
-typedef void (*block_dealloc_fn)(float *ptr);
+typedef float (*tensor_binary_op_fn)(float a, float b);
+typedef float (*tensor_unary_op_fn)(float a);
+typedef float (*tensor_scalar_op_fn)(float a, float b);
 
-struct storage {
-	float *block_ptr;
-	size_t n_elements; // number of elements
-	size_t size;	   // size of the allocated block
-	atomic_int refs;
-	storage_flag flags;
-	block_alloc_fn alloc_fn;
-	block_dealloc_fn dealloc_fn;
+enum tensor_status {
+	TENSOR_OK = 0,				/* success: always 0, so `if (status)` means "failed" */
+	TENSOR_ERR_ARGUMENT,		/* a bad value: NULL pointer, ndims 0 or > MAX_DIMS, a zero dim, min >= max */
+	TENSOR_ERR_SHAPE,			/* shapes don't fit: can't broadcast, `out` is the wrong shape, matmul inner dims differ */
+	TENSOR_ERR_LAYOUT,			/* shapes are fine, but the memory layout isn't allowed: writing into an expanded view, out overlaps an input, a view reaching outside its storage */
+	TENSOR_ERR_OVERFLOW,		/* a size calculation doesn't fit in size_t */
+	TENSOR_ERR_ALLOC,			/* malloc / aligned_alloc returned NULL */
+	TENSOR_ERR_IO,				/* a file couldn't be opened or read, or has the wrong format (the MNIST loader) */
+	TENSOR_ERR_NOT_IMPLEMENTED, /* a stub, so calling it fails loudly instead of doing nothing */
+	TENSOR_ERR_INTERNAL,		/* a bug inside the library (used by INTERNAL_ASSERT just before it aborts) */
 };
 
-typedef uint8_t tensor_flag;
-
-struct tensor {
-	struct storage *st;
-	float *data_ptr;
-	size_t n_elements;
-	size_t ndims;
-	size_t dims[MAX_DIMS];
-	size_t strides[MAX_DIMS];
-	tensor_flag flags;
+struct tensor_error {
+	enum tensor_status status;
+	const char *file;
+	const char *func;
+	int line;
+	char message[TENSOR_ERROR_MESSAGE_LENGTH];
 };
 
-typedef float (*tensor_elem_op_fn)(float element);
+typedef void (*tensor_error_handler_fn)(const struct tensor_error *error);
+
+const struct tensor_error *tensor_last_error(void);
+void tensor_clear_error(void);
+void tensor_set_error_handler(tensor_error_handler_fn handler);
+void tensor_error_handler_print(const struct tensor_error *error);
+const char *tensor_status_name(enum tensor_status status);
 
 enum operation {
 	ADD,
@@ -88,7 +87,7 @@ struct node *node_op_mse(struct tape *t, struct node *y_hat, struct node *y); //
 struct node *node_op_leaf(struct tensor *t);
 
 struct rand_state *rng_from_seed(uint64_t seed);
-struct rand_state *rng_from_entropy();
+struct rand_state *rng_from_entropy(void);
 void rng_free(struct rand_state *ptr);
 uint64_t rng_next_u64(struct rand_state *r);
 uint32_t rng_next_u32(struct rand_state *r);
@@ -98,11 +97,6 @@ void rng_normal_f32(struct rand_state *r, float mean, float stddev, float *out_1
 void rng_linear_block_fill_uniform_f32(struct rand_state *r, float *dst, size_t n, float a, float b);
 void rng_linear_block_fill_normal_f32(struct rand_state *r, float *dst, size_t n, float mean, float stddev);
 void rng_shuffle_float_array(struct rand_state *r, float *arr, size_t n);
-
-struct storage *storage_init(size_t size);
-struct storage *storage_wrap(float *ptr, size_t n_elements, size_t size);
-struct storage *storage_retain(struct storage *s);
-void storage_release(struct storage *s);
 
 struct tensor *tensor_init(const size_t ndims, const size_t *dims);
 struct tensor *tensor_fill(const size_t ndims, const size_t *dims, int value);
@@ -121,16 +115,18 @@ void tensor_copy_to(const struct tensor *src, struct tensor *dst);
 struct tensor *tensor_wrap(float *block, size_t n_elements, size_t size, size_t ndims, size_t *dims, size_t *strides);
 void tensor_free(struct tensor *t);
 
-void tensor_add(const struct tensor *a, const struct tensor *b, const struct tensor *out);
-void tensor_sub(const struct tensor *a, const struct tensor *b, const struct tensor *out);
-void tensor_mul(const struct tensor *a, const struct tensor *b, const struct tensor *out);
-void tensor_div(const struct tensor *a, const struct tensor *b, const struct tensor *out);
-void tensor_elem_op(const struct tensor *a, struct tensor *out, tensor_elem_op_fn fn);
+void tensor_add(const struct tensor *a, const struct tensor *b, struct tensor *out);
+void tensor_sub(const struct tensor *a, const struct tensor *b, struct tensor *out);
+void tensor_mul(const struct tensor *a, const struct tensor *b, struct tensor *out);
+void tensor_div(const struct tensor *a, const struct tensor *b, struct tensor *out);
+void tensor_binary_op(const struct tensor *a, const struct tensor *b, struct tensor *out, tensor_binary_op_fn fn);
+void tensor_unary_op(const struct tensor *a, struct tensor *out, tensor_unary_op_fn fn);
 
 void tensor_add_scalar(const struct tensor *a, float val, struct tensor *out);
 void tensor_sub_scalar(const struct tensor *a, float val, struct tensor *out);
 void tensor_div_scalar(const struct tensor *a, float val, struct tensor *out);
 void tensor_mul_scalar(const struct tensor *a, float val, struct tensor *out);
+void tensor_scalar_op(const struct tensor *a, struct tensor *out, float scalar, tensor_scalar_op_fn fn);
 
 struct tensor *tensor_sum_along_axis(const struct tensor *a, size_t axis);
 struct tensor *tensor_sum_along_axis_and_copy_to(const struct tensor *src, size_t axis, struct tensor *dst);
