@@ -37,7 +37,7 @@ struct tensor_error {
 	enum tensor_status status;
 	const char *file;
 	const char *func;
-	int line;
+	size_t line;
 	char message[TENSOR_ERROR_MESSAGE_LENGTH];
 };
 
