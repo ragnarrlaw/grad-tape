@@ -39,26 +39,49 @@ struct tensor {
 
 void tensor_error_report(enum tensor_status, const char *file, int line, const char *func, const char *fmt, ...) __attribute__((format(printf, 5, 6)));
 
+#if defined(__GNUC__) || defined(__clang__)
+#define TENSOR_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+#define TENSOR_UNLIKELY(x) (x)
+#endif
+
+#define CHECK_OR_RETURN(cond, status, ...)                                                                                                                                                             \
+	do {                                                                                                                                                                                               \
+		if (TENSOR_UNLIKELY(!(cond))) {                                                                                                                                                                \
+			tensor_error_report((status), __FILE__, __LINE__, __func__, __VA_ARGS__);                                                                                                                  \
+			return;                                                                                                                                                                                    \
+		}                                                                                                                                                                                              \
+	} while (0)
+
 #define CHECK_OR_RETURN_NULL(cond, status, ...)                                                                                                                                                        \
 	do {                                                                                                                                                                                               \
-		if (!(cond)) {                                                                                                                                                                                 \
+		if (TENSOR_UNLIKELY(!(cond))) {                                                                                                                                                                \
 			tensor_error_report((status), __FILE__, __LINE__, __func__, __VA_ARGS__);                                                                                                                  \
 			return NULL;                                                                                                                                                                               \
 		}                                                                                                                                                                                              \
-		while (0)
+	} while (0)
 
 #define CHECK_OR_RETURN_STATUS(cond, status, ...)                                                                                                                                                      \
 	do {                                                                                                                                                                                               \
+		if (TENSOR_UNLIKELY(!(cond))) {                                                                                                                                                                \
+			enum tensor_status tensor_status_ = (status);                                                                                                                                              \
+			tensor_error_report(tensor_status_, __FILE__, __LINE__, __func__, __VA_ARGS__);                                                                                                            \
+			return tensor_status_;                                                                                                                                                                     \
+		}                                                                                                                                                                                              \
+	} while (0)
+
+#define CHECK_OR_GOTO(cond, label, status, ...)                                                                                                                                                        \
+	do {                                                                                                                                                                                               \
 		if (!(cond)) {                                                                                                                                                                                 \
 			tensor_error_report((status), __FILE__, __LINE__, __func__, __VA_ARGS__);                                                                                                                  \
-			return status;                                                                                                                                                                             \
+			goto label;                                                                                                                                                                                \
 		}                                                                                                                                                                                              \
-		while (0)
+	} while (0)
 
 #define INTERNAL_ASSERT(cond, ...)                                                                                                                                                                     \
 	do {                                                                                                                                                                                               \
-		if (!(cond)) {                                                                                                                                                                                 \
-			tensor_error_report(TENSOR_ERR_INTERNAL, __FILE, __LINE__, __func__, __VA_ARGS__);                                                                                                         \
+		if (TENSOR_UNLIKELY(!(cond))) {                                                                                                                                                                \
+			tensor_error_report(TENSOR_ERR_INTERNAL, __FILE__, __LINE__, __func__, __VA_ARGS__);                                                                                                       \
 			abort();                                                                                                                                                                                   \
 		}                                                                                                                                                                                              \
 	} while (0)
