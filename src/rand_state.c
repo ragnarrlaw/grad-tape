@@ -1,9 +1,9 @@
 #include "../include/lib.h"
 #include <fcntl.h>
+#include <math.h>
 #include <stdlib.h>
 #include <time.h>
 #include <unistd.h>
-#include <math.h>
 
 struct rand_state {
 	uint64_t state;
@@ -22,7 +22,7 @@ static uint64_t splitmix64_next(uint64_t *state) {
 }
 
 struct rand_state *rng_from_seed(uint64_t seed) {
-	struct rand_state *r = (struct rand_state*)calloc(1, sizeof(struct rand_state));
+	struct rand_state *r = (struct rand_state *)calloc(1, sizeof(struct rand_state));
 	if (!r)
 		return NULL;
 	uint64_t s = seed;
