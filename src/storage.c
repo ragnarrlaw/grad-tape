@@ -3,17 +3,18 @@
 
 #include <assert.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 
-#define FLAG_STORAGE_OWNED (1u << 0)	// 0x01 (0000 0001)
-#define FLAG_STORAGE_BORROWED (1u << 1) // 0x01 (0000 0010)
+#define FLAG_STORAGE_OWNED (1u << 0)	// (0000 0001)
+#define FLAG_STORAGE_BORROWED (1u << 1) // (0000 0010)
 
 size_t align_size(size_t alignment, size_t size);
 float *block_alloc(size_t size);	  // allocate a contiguous zeroed out block of size size
 void block_dealloc(float *ptr);		  // free the block pointed by ptr
 void block_dealloc_no_op(float *ptr); // performs no freeing, used for wrapping
 
-size_t align_size(size_t alignment, size_t size) { return ((size + (alignment - 1) * alignment) / alignment); }
+size_t align_size(size_t alignment, size_t size) { return ((size + alignment - 1) / alignment) * alignment; }
 
 struct storage *storage_init(size_t n_elements) {
 	CHECK_OR_RETURN_NULL(n_elements > 0, TENSOR_ERR_ARGUMENT, "number of elements must be greater than zero, given %zu", n_elements);
@@ -21,13 +22,14 @@ struct storage *storage_init(size_t n_elements) {
 	float *block = NULL;
 	struct storage *s = NULL;
 
+	CHECK_OR_RETURN_NULL(SIZE_MAX / sizeof(float) => n_elements, TENSOR_ERR_OVERFLOW, "size_t overflow for total size required for allocating storage");
 	size_t size = align_size(ALIGNMENT_WIDTH, n_elements * sizeof(float));
 
 	block = (float *)aligned_alloc(ALIGNMENT_WIDTH, size);
-	CHECK_OR_GOTO(!block, cleanup, TENSOR_ERR_ALLOC, "memory allocation failure, cannot allocate %zu bytes with alignment %d", size, ALIGNMENT_WIDTH);
+	CHECK_OR_GOTO(block != NULL, cleanup, TENSOR_ERR_ALLOC, "memory allocation failure, cannot allocate %zu bytes with alignment %d", size, ALIGNMENT_WIDTH);
 
 	s = (struct storage *)calloc(1, sizeof(struct storage));
-	CHECK_OR_GOTO(!s, cleanup, TENSOR_ERR_ALLOC, "memory allocation failure, cannot allocate %zu bytes", sizeof(struct storage));
+	CHECK_OR_GOTO(s != NULL, cleanup, TENSOR_ERR_ALLOC, "memory allocation failure, cannot allocate %zu bytes", sizeof(struct storage));
 
 	s->block_ptr = block;
 	s->n_elements = n_elements;
@@ -51,7 +53,7 @@ struct storage *storage_wrap(float *ptr, size_t n_elements, size_t total_size) {
 
 	struct storage *s;
 	s = (struct storage *)calloc(1, sizeof(struct storage));
-	CHECK_OR_GOTO(!s, cleanup, TENSOR_ERR_ALLOC, "memory allocation failure, cannot allocate %zu bytes", sizeof(struct storage));
+	CHECK_OR_GOTO(s != NULL, cleanup, TENSOR_ERR_ALLOC, "memory allocation failure, cannot allocate %zu bytes", sizeof(struct storage));
 
 	s->flags = FLAG_STORAGE_BORROWED;
 	s->n_elements = n_elements;
