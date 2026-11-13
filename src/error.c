@@ -1,11 +1,12 @@
 #include "../include/lib.h"
+#include "internal.h"
 #include <stdarg.h>
 #include <stdio.h>
 
 static _Thread_local struct tensor_error last_error;
-static tensor_error_handler_fn error_handler = tensor_error_handler_print;
+static tensor_error_handler_fn error_handler = NULL;
 
-void tensor_error_report(enum tensor_status status, const char *file, int line, const char *func, const char *fmt, ...) __attribute__((format(printf, 5, 6))) {
+void tensor_error_report(enum tensor_status status, const char *file, int line, const char *func, const char *fmt, ...) {
 	last_error.status = status;
 	last_error.file = file;
 	last_error.line = line;
@@ -18,6 +19,8 @@ void tensor_error_report(enum tensor_status status, const char *file, int line, 
 	} else {
 		last_error.message[0] = '\0';
 	}
+	if (error_handler)
+		error_handler(&last_error);
 }
 
 const struct tensor_error *tensor_last_error(void) { return (const struct tensor_error *)&last_error; }
@@ -30,13 +33,10 @@ void tensor_clear_error(void) {
 	last_error.message[0] = '\0';
 }
 
-void tensor_set_error_handler(tensor_error_handler_fn handler) {
-	if (handler)
-		error_handler = handler;
-}
+void tensor_set_error_handler(tensor_error_handler_fn handler) { error_handler = handler; }
 
 void tensor_error_handler_print(const struct tensor_error *error) {
-	fprintf(stderr, "%s:%zu in %s: [%s] %s", error->file, error->line, error->func, tensor_status_name(error->status), error->message);
+	fprintf(stderr, "%s:%zu in %s: [%s] %s\n", error->file, error->line, error->func, tensor_status_name(error->status), error->message);
 }
 
 const char *tensor_status_name(enum tensor_status status) {
@@ -60,6 +60,6 @@ const char *tensor_status_name(enum tensor_status status) {
 	case TENSOR_ERR_INTERNAL:
 		return "INTERNAL";
 	default:
-		return "";
+		return "UNKNOWN";
 	}
 }
