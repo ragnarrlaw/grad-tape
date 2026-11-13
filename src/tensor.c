@@ -1,101 +1,121 @@
 #include "../include/lib.h"
-#include <assert.h>
+#include "internal.h"
+#include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 /* ------------------------------------------------------------------------------------------------------------------------ */
 
-#define FLAG_TENSOR_CONTIGUOUS (1u << 0) // 0x01 (0000 0001)
-#define FLAG_TENSOR_VIEW (1u << 1)		 // 0x01 (0000 0010)
+#define FLAG_TENSOR_CONTIGUOUS (1u << 0) // (0000 0001)
+#define FLAG_TENSOR_VIEW (1u << 1)		 // (0000 0010)
 
-void calculate_strides(const size_t ndims, const size_t *dims, size_t *strides_out);
-size_t calculate_total_elements(const size_t ndims, const size_t *dims);
-void unroll_flat_index(const size_t index, const size_t ndims, const size_t *dims, size_t *decoded);
-bool calculate_fans(size_t ndims, const size_t *dims, size_t *fan_in, size_t *fan_out);
+enum tensor_status calculate_strides(const size_t ndims, const size_t *dims, size_t *strides_out);
+enum tensor_status calculate_fans(size_t ndims, const size_t *dims, size_t *fan_in, size_t *fan_out);
+static enum tensor_status calculate_total_elements(const size_t ndims, const size_t *dims, size_t *n_elements);
+static enum tensor_status unroll_flat_index(const size_t index, const size_t ndims, const size_t *dims, size_t *decoded);
+enum tensor_status compute_expanded_strides(const struct tensor *src, const size_t ndims, const size_t *dims, size_t *strides_out);
+static float op_add(float a, float b);
+static float op_sub(float a, float b);
+static float op_mul(float a, float b);
+static float op_div(float a, float b);
 
 struct tensor *tensor_init(const size_t ndims, const size_t *dims) {
-	assert(ndims && "number of dimensions set to zero");
-	assert(dims && "dimensions set to NULL");
-	size_t total_elements = calculate_total_elements(ndims, dims);
-	struct storage *s = storage_init(total_elements);
-	if (!s) {
+	CHECK_OR_RETURN_NULL(ndims > 1, TENSOR_ERR_ARGUMENT, "number of dimension should be greater than one, got %zu", ndims);
+	CHECK_OR_RETURN_NULL(dims != NULL, TENSOR_ERR_ARGUMENT, "dimensions array set to NULL");
+
+	struct storage *s = NULL;
+	struct tensor *t = NULL;
+	size_t total_elements = 0;
+
+	enum tensor_status status = calculate_total_elements(ndims, dims, &total_elements);
+	if (status != TENSOR_OK) {
 		return NULL;
 	}
 
-	struct tensor *t = (struct tensor *)calloc(1, sizeof(struct tensor));
-	if (!t) {
-		storage_release(s);
-		return NULL;
+	s = storage_init(total_elements);
+	if (!s) {
+		goto cleanup;
 	}
+
+	t = (struct tensor *)calloc(1, sizeof(struct tensor));
+	CHECK_OR_GOTO(t != NULL, cleanup, TENSOR_ERR_ALLOC, "cannot allocate memory for a new tensor");
+
 	t->n_elements = total_elements;
 	t->st = s;
 	t->ndims = ndims;
-	memcpy(t->dims, dims, MAX_DIMS);
+	memcpy(t->dims, dims, sizeof(size_t) * ndims);
 	calculate_strides(ndims, dims, t->strides);
 	t->data_ptr = s->block_ptr;
 	t->flags = FLAG_TENSOR_CONTIGUOUS;
 	return t;
+
+cleanup:
+	free(t);
+	storage_release(s);
+	return NULL;
 }
 
-struct tensor *tensor_fill(const size_t ndims, const size_t *dims, int value) {
+struct tensor *tensor_init_bias(size_t n_outputs) { return NULL; }
+
+struct tensor *tensor_fill(const size_t ndims, const size_t *dims, float value) {
 	struct tensor *t = tensor_init(ndims, dims);
 	if (!t) {
 		return NULL;
 	}
-	memset(t->data_ptr, value, t->st->size);
+	for (size_t i = 0; i < t->n_elements; i++)
+		*(t->data_ptr + i) = value;
 	return t;
 }
 
-struct tensor *tensor_zero(const size_t ndims, const size_t *dims) { return tensor_fill(ndims, dims, 0); }
+struct tensor *tensor_zero(const size_t ndims, const size_t *dims) { return tensor_fill(ndims, dims, 0.0f); }
 
-struct tensor *tensor_one(const size_t ndims, const size_t *dims) { return tensor_fill(ndims, dims, 1); }
+struct tensor *tensor_one(const size_t ndims, const size_t *dims) { return tensor_fill(ndims, dims, 1.0f); }
 
 struct tensor *tensor_eye(const size_t ndims, const size_t *dims) {
-	assert(ndims == 2 && "only two dimensional tensors are permitted to be allocated using this");
-	assert(dims[ndims - 1] == dims[ndims - 2] && "last two dimensions of the tensors must be equal");
+	CHECK_OR_RETURN_NULL(dims != NULL, TENSOR_ERR_ARGUMENT, "dimension array set to NULL");
+	CHECK_OR_RETURN_NULL(ndims == 2, TENSOR_ERR_ARGUMENT, "only 2 dimensional tensors are permitted for allocation using eye, given %zu", ndims);
+	CHECK_OR_RETURN_NULL(dims[ndims - 1] == dims[ndims - 2], TENSOR_ERR_SHAPE,
+						 "last two dimensions of the tensors must be equal for eye, got %zu as last dimension and %zu as second to last dimension", dims[ndims - 1], dims[ndims - 2]);
 	struct tensor *t = tensor_zero(ndims, dims);
 	if (!t) {
 		return NULL;
 	}
-	size_t row_stride = dims[ndims - 2];
-	size_t col_stride = dims[ndims - 1];
-	for (size_t i = 0; i < dims[ndims - 1]; i++) {
-		*(t->data_ptr + row_stride * i + col_stride * i) = 1.0;
+	size_t col_stride = t->strides[ndims - 1];
+	size_t row_stride = t->strides[ndims - 2];
+	for (size_t i = 0; i < t->dims[ndims - 1]; i++) {
+		*(t->data_ptr + (row_stride * i) + (col_stride * i)) = 1.0f;
 	}
 	return t;
 }
 
-struct tensor *tensor_init_rand_uniform(struct rand_state *rs, size_t ndims, const size_t *dims, float min, float max) {
-	assert(rs && "random number generator is set to NULL");
-	assert(ndims && "number of dimensions set to zero");
-	assert(dims && "dimensions set to NULL");
-	assert(min == max && "range start and range end to same number");
-	assert(min < max && "range start must be less than range end");
+struct tensor *tensor_init_rand_uniform(struct rand_state *rs, size_t ndims, const size_t *dims, float range_start, float range_end) {
+	CHECK_OR_RETURN_NULL(rs != NULL, TENSOR_ERR_ARGUMENT, "requires a random number generator");
+	CHECK_OR_RETURN_NULL(range_start != range_end, TENSOR_ERR_ARGUMENT, "range start and range end set to the same number");
+	CHECK_OR_RETURN_NULL(range_start < range_end, TENSOR_ERR_ARGUMENT, "range start must be less than range end");
 	struct tensor *t = tensor_init(ndims, dims);
 	if (!t)
 		return NULL;
-	rng_linear_block_fill_uniform_f32(rs, t->st->block_ptr, t->st->size, min, max);
+	rng_linear_block_fill_uniform_f32(rs, t->data_ptr, t->n_elements, range_start, range_end);
 	return t;
 }
 
 struct tensor *tensor_init_rand_normal(struct rand_state *rs, size_t ndims, const size_t *dims, float mean, float stddev) {
-	assert(rs && "random number generator is set to NULL");
-	assert(ndims && "number of dimensions set to zero");
-	assert(dims && "dimensions set to NULL");
+	CHECK_OR_RETURN_NULL(rs != NULL, TENSOR_ERR_ARGUMENT, "requires a random number generator");
+	CHECK_OR_RETURN_NULL(stddev > 0, TENSOR_ERR_ARGUMENT, "standard deviation should be great than zero");
 	struct tensor *t = tensor_init(ndims, dims);
 	if (!t)
 		return NULL;
-	rng_linear_block_fill_normal_f32(rs, t->st->block_ptr, t->st->size, mean, stddev);
+	rng_linear_block_fill_normal_f32(rs, t->data_ptr, t->n_elements, mean, stddev);
 	return t;
 }
 
 struct tensor *tensor_init_rand_kaiming_uniform(struct rand_state *rs, size_t ndims, const size_t *dims) {
 	size_t fan_in, fan_out;
-	if (!calculate_fans(ndims, dims, &fan_in, &fan_out)) {
+	if (calculate_fans(ndims, dims, &fan_in, &fan_out) != TENSOR_OK) {
 		return NULL;
 	}
 	float limit = (float)sqrt(6.0 / (double)fan_in);
@@ -104,7 +124,7 @@ struct tensor *tensor_init_rand_kaiming_uniform(struct rand_state *rs, size_t nd
 
 struct tensor *tensor_init_rand_kaiming_normal(struct rand_state *rs, size_t ndims, const size_t *dims) {
 	size_t fan_in, fan_out;
-	if (!calculate_fans(ndims, dims, &fan_in, &fan_out)) {
+	if (calculate_fans(ndims, dims, &fan_in, &fan_out) != TENSOR_OK) {
 		return NULL;
 	}
 	float stddev = (float)sqrt(2.0 / (double)fan_in);
@@ -113,7 +133,7 @@ struct tensor *tensor_init_rand_kaiming_normal(struct rand_state *rs, size_t ndi
 
 struct tensor *tensor_init_rand_glorot_uniform(struct rand_state *rs, size_t ndims, const size_t *dims) {
 	size_t fan_in, fan_out;
-	if (!calculate_fans(ndims, dims, &fan_in, &fan_out)) {
+	if (calculate_fans(ndims, dims, &fan_in, &fan_out) != TENSOR_OK) {
 		return NULL;
 	}
 	double fan_sum = (double)fan_in + (double)fan_out;
@@ -123,7 +143,7 @@ struct tensor *tensor_init_rand_glorot_uniform(struct rand_state *rs, size_t ndi
 
 struct tensor *tensor_init_rand_glorot_normal(struct rand_state *rs, size_t ndims, const size_t *dims) {
 	size_t fan_in, fan_out;
-	if (!calculate_fans(ndims, dims, &fan_in, &fan_out)) {
+	if (calculate_fans(ndims, dims, &fan_in, &fan_out) != TENSOR_OK) {
 		return NULL;
 	}
 	double fan_sum = (double)fan_in + (double)fan_out;
@@ -132,7 +152,7 @@ struct tensor *tensor_init_rand_glorot_normal(struct rand_state *rs, size_t ndim
 }
 
 struct tensor *tensor_clone(const struct tensor *src) {
-	assert(src && "source tensor set to null");
+	CHECK_OR_RETURN_NULL(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor required");
 	struct tensor *t = tensor_init(src->ndims, src->dims);
 	if (!t) {
 		return NULL;
@@ -163,7 +183,7 @@ struct tensor *tensor_clone(const struct tensor *src) {
 }
 
 struct tensor *tensor_copy(const struct tensor *src) {
-	assert(src && "source tensor set to NULL");
+	CHECK_OR_RETURN_NULL(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor required");
 	struct tensor *t = (struct tensor *)calloc(1, sizeof(struct tensor));
 	if (!t) {
 		return NULL;
@@ -174,13 +194,13 @@ struct tensor *tensor_copy(const struct tensor *src) {
 	return t;
 }
 
-void tensor_copy_to(const struct tensor *src, struct tensor *dst) {
-	assert(src && "source tensor set to NULL");
-	assert(dst && "dst tensor set to NULL");
-	assert(src->ndims == dst->ndims && "source and destination have different number of dimensions");
-	assert(src->st->size == dst->st->size && "source and destination have different pre-allocated tensor storage sizes");
+enum tensor_status tensor_copy_to(const struct tensor *src, struct tensor *dst) {
+	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor required");
+	CHECK_OR_RETURN_STATUS(dst != NULL, TENSOR_ERR_ARGUMENT, "destination tensor required");
+	CHECK_OR_RETURN_STATUS(src->ndims == dst->ndims, TENSOR_ERR_SHAPE, "source and destination have different number of dimensions, source: %zu, destination: %zu", src->ndims, dst->ndims);
 	for (size_t i = src->ndims; i-- > 0;) {
-		assert(src->dims[i] == dst->dims[i] && "source and destination have different dimensions");
+		CHECK_OR_RETURN_STATUS(src->dims[i] == dst->dims[i], TENSOR_ERR_SHAPE, "source and destination have different values for %zu dimension, source dim: %zu, destination dim: %zu", i + 1,
+							   src->dims[i], dst->dims[i]);
 	}
 	size_t counter[MAX_DIMS] = {0}; // src and dst have the same dimensions
 	size_t src_offset = 0;
@@ -203,16 +223,22 @@ void tensor_copy_to(const struct tensor *src, struct tensor *dst) {
 		dst_offset = 0;
 		for (size_t j = src->ndims; j > 0; j--) {
 			src_offset += src->strides[j - 1] * counter[j - 1];
+			dst_offset += dst->strides[j - 1] * counter[j - 1];
 		}
 	}
+	return TENSOR_OK;
 }
 
 struct tensor *tensor_wrap(float *block, size_t n_elements, size_t size, size_t ndims, size_t *dims, size_t *strides) {
-	assert(block && "data block is set NULL");
-	assert(size && "size of the block is zero");
-	assert(ndims && ndims <= MAX_DIMS && "number of dimensions set to zero");
-	assert(dims && "dimensions set to NULL");
+	CHECK_OR_RETURN_NULL(block != NULL, TENSOR_ERR_ARGUMENT, "memory block to wrap is set to NULL");
+	CHECK_OR_RETURN_NULL(size > 0, TENSOR_ERR_ARGUMENT, "size of the memory block must be greater than zero");
+	CHECK_OR_RETURN_NULL(ndims >= 2 && ndims <= MAX_DIMS, TENSOR_ERR_ARGUMENT, "number of dimensions cannot be less than 2 greater than 8");
+	CHECK_OR_RETURN_NULL(dims != NULL, TENSOR_ERR_ARGUMENT, "dimensions array set to NULL");
 	struct storage *s = storage_wrap(block, n_elements, size);
+	if (!s) {
+		return NULL;
+	}
+
 	struct tensor *t = (struct tensor *)calloc(1, sizeof(struct tensor));
 	if (!t) {
 		storage_release(s);
@@ -221,18 +247,21 @@ struct tensor *tensor_wrap(float *block, size_t n_elements, size_t size, size_t 
 	t->st = s;
 	t->n_elements = n_elements;
 	t->ndims = ndims;
-	memcpy(t->dims, dims, MAX_DIMS);
+	t->data_ptr = s->block_ptr;
+	memcpy(t->dims, dims, sizeof(size_t) * ndims);
 	if (!strides) {
 		calculate_strides(ndims, dims, t->strides);
 		t->flags = FLAG_TENSOR_CONTIGUOUS;
 	} else {
-		memcpy(t->strides, strides, MAX_DIMS);
+		memcpy(t->strides, strides, sizeof(size_t) * ndims);
 	}
 	return t;
 }
 
 void tensor_free(struct tensor *t) {
-	assert(t && "tensor is set to NULL");
+	if (!t) {
+		return;
+	}
 	if (t->st) {
 		storage_release(t->st);
 	}
@@ -240,92 +269,231 @@ void tensor_free(struct tensor *t) {
 	free(t);
 }
 
-void calculate_strides(const size_t ndims, const size_t *dims, size_t *strides_out) {
-	assert(ndims && "number of dimensions set to zero");
-	assert(dims && "dimensions set to NULL");
-	assert(strides_out && "strides output array set to NULL");
+enum tensor_status calculate_strides(const size_t ndims, const size_t *dims, size_t *strides_out) {
+	CHECK_OR_RETURN_STATUS(ndims > 0, TENSOR_ERR_ARGUMENT, "number of dimensions set to zero, got %zu", ndims);
+	CHECK_OR_RETURN_STATUS(dims != NULL, TENSOR_ERR_ARGUMENT, "dimensions set to NULL");
+	INTERNAL_ASSERT(strides_out != NULL, "strides output array set to NULL");
 	size_t dim_stride = 1;
 	for (size_t i = ndims; i-- > 0;) {
 		strides_out[i] = dim_stride;
 		dim_stride *= dims[i];
 	}
+	return TENSOR_OK;
 }
 
-size_t calculate_total_elements(const size_t ndims, const size_t *dims) {
-	assert(ndims && "number of dimensions set to zero");
-	assert(dims && "dimensions set to NULL");
+static enum tensor_status calculate_total_elements(const size_t ndims, const size_t *dims, size_t *n_elements) {
+	CHECK_OR_RETURN_STATUS(ndims >= 2 && ndims <= MAX_DIMS, TENSOR_ERR_ARGUMENT, "number of dimensions should be greater than or equal to 2 and less than or equal to 8");
+	CHECK_OR_RETURN_STATUS(dims != NULL, TENSOR_ERR_ARGUMENT, "dimensions array set to NULL");
 	size_t total = 1;
 	for (size_t i = ndims; i-- > 0;) {
+		CHECK_OR_RETURN_STATUS(dims[i] != 0, TENSOR_ERR_ARGUMENT, "tensor dimension %zu set to zero", i);
+		CHECK_OR_RETURN_STATUS(total < SIZE_MAX / dims[i], TENSOR_ERR_OVERFLOW, "total number of elements exceed the maximum number of permitted elements");
 		total *= dims[i];
 	}
-	return total;
+	*n_elements = total;
+	return TENSOR_OK;
 }
 
-void unroll_flat_index(const size_t index, const size_t ndims, const size_t *dims, size_t *out_index) {
-	assert(ndims && "number of dimensions set to zero");
-	assert(dims && "dimensions set to NULL");
-	assert(out_index && "index output is set to NULL");
+static enum tensor_status unroll_flat_index(const size_t index, const size_t ndims, const size_t *dims, size_t *out_index) {
+	CHECK_OR_RETURN_STATUS(ndims >= 2 && ndims <= MAX_DIMS, TENSOR_ERR_ARGUMENT, "number of dimensions should be greater than or equal to 2 and less than or equal to 8");
+	CHECK_OR_RETURN_STATUS(dims != NULL, TENSOR_ERR_ARGUMENT, "dimensions set to NULL");
+	CHECK_OR_RETURN_STATUS(out_index != NULL, TENSOR_ERR_ARGUMENT, "index output array is set to NULL");
 	for (size_t i = ndims; i-- > 0;) {
-		assert(dims[i] && "zero dimension detected in the list of dimensions");
+		INTERNAL_ASSERT(dims[i] > 0, "zero dimension detected in the list of dimensions");
 	}
 	size_t remaining = index;
 	for (size_t i = ndims; i-- > 0;) {
 		out_index[i] = remaining % dims[i];
 		remaining = remaining / dims[i];
 	}
-	assert(remaining == 0 && "index given is out of bounds");
+	INTERNAL_ASSERT(remaining == 0, "index given is out of bounds, returned with %zu remaining", remaining);
+	return TENSOR_OK;
 }
 
-bool calculate_fans(size_t ndims, const size_t *dims, size_t *fan_in, size_t *fan_out) {
-	assert(dims && "dimensions set to NULL");
-	assert(fan_in && "fan_in output set to NULL");
-	assert(fan_out && "fan_out output set to NULL");
-	assert(ndims > 2 && "calculate_fans: need at least 2 dims, (1-D tensors are usually biases, which start at zero)");
+/* use only to initialize weights not bias */
+enum tensor_status calculate_fans(size_t ndims, const size_t *dims, size_t *fan_in, size_t *fan_out) {
+	CHECK_OR_RETURN_STATUS(dims != NULL, TENSOR_ERR_ARGUMENT, "dimensions set to NULL");
+	CHECK_OR_RETURN_STATUS(ndims >= 2, TENSOR_ERR_ARGUMENT, "need at least 2 dims, (1-D tensors are usually biases, which start at zero)");
+	INTERNAL_ASSERT(fan_in != NULL, "fan_in output set to NULL");
+	INTERNAL_ASSERT(fan_out != NULL, "fan_out output set to NULL");
 
 	for (size_t i = 0; i < ndims; i++) {
-		if (dims[i] == 0) {
-			fprintf(stderr, "calculate_fans: dims[%zu] is zero\n", i);
-			return false;
-		}
+		CHECK_OR_RETURN_STATUS(dims[i] != 0, TENSOR_ERR_ARGUMENT, "dims[%zu] is zero", i);
 	}
 
 	size_t receptive_field = 1;
 	for (size_t i = 2; i < ndims; i++) {
-		if (receptive_field > SIZE_MAX / dims[i]) {
-			fprintf(stderr, "calculate_fans: receptive field size overflows\n");
-			return false;
-		}
+		CHECK_OR_RETURN_STATUS(receptive_field <= SIZE_MAX / dims[i], TENSOR_ERR_OVERFLOW, "receptive field size overflows");
 		receptive_field *= dims[i];
 	}
 
-	if (dims[0] > SIZE_MAX / receptive_field || dims[1] > SIZE_MAX / receptive_field) {
-		fprintf(stderr, "calculate_fans: fan size overflows\n");
-		return false;
-	}
+	CHECK_OR_RETURN_STATUS((dims[0] <= SIZE_MAX / receptive_field) && (dims[1] <= SIZE_MAX / receptive_field), TENSOR_ERR_OVERFLOW,
+						   "fan in and fan out overflows, with receptive field %zu for dimensions with dimension[0] %zu and dimension[1] %zu", receptive_field, dims[0], dims[1]);
 
 	*fan_in = dims[0] * receptive_field;
 	*fan_out = dims[1] * receptive_field;
-	return true;
+	return TENSOR_OK;
 }
 
 /* ------------------------------------------------------------------------------------------------------------------------ */
 
-void tensor_add(const struct tensor *a, const struct tensor *b, const struct tensor *out) {}
+enum tensor_status tensor_add(const struct tensor *a, const struct tensor *b, struct tensor *out) { return tensor_binary_op(a, b, out, op_add); }
 
-void tensor_sub(const struct tensor *a, const struct tensor *b, const struct tensor *out);
-void tensor_mul(const struct tensor *a, const struct tensor *b, const struct tensor *out);
-void tensor_div(const struct tensor *a, const struct tensor *b, const struct tensor *out);
-void tensor_elem_op(const struct tensor *a, struct tensor *out, tensor_elem_op_fn fn);
+enum tensor_status tensor_sub(const struct tensor *a, const struct tensor *b, struct tensor *out) { return tensor_binary_op(a, b, out, op_sub); }
 
-void tensor_add_scalar(const struct tensor *a, float val, struct tensor *out);
-void tensor_sub_scalar(const struct tensor *a, float val, struct tensor *out);
-void tensor_div_scalar(const struct tensor *a, float val, struct tensor *out);
-void tensor_mul_scalar(const struct tensor *a, float val, struct tensor *out);
+enum tensor_status tensor_mul(const struct tensor *a, const struct tensor *b, struct tensor *out) { return tensor_binary_op(a, b, out, op_mul); }
+enum tensor_status tensor_div(const struct tensor *a, const struct tensor *b, struct tensor *out) { return tensor_binary_op(a, b, out, op_div); }
+
+enum tensor_status tensor_binary_op(const struct tensor *a, const struct tensor *b, struct tensor *out, tensor_binary_op_fn fn) {
+	CHECK_OR_RETURN_STATUS(a != NULL, TENSOR_ERR_ARGUMENT, "input tensor 'a' cannot be NULL");
+	CHECK_OR_RETURN_STATUS(b != NULL, TENSOR_ERR_ARGUMENT, "input tensor 'b' cannot be NULL");
+	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "output tensor 'out' cannot be NULL");
+	CHECK_OR_RETURN_STATUS(fn != NULL, TENSOR_ERR_ARGUMENT, "binary operation function 'fn' cannot be NULL");
+
+	bool fast_path_check = a->ndims == b->ndims && a->ndims == out->ndims && a->flags & FLAG_TENSOR_CONTIGUOUS && b->flags & FLAG_TENSOR_CONTIGUOUS && out->flags & FLAG_TENSOR_CONTIGUOUS;
+
+	for (size_t i = a->ndims; fast_path_check && (i-- > 0);) {
+		fast_path_check &= (a->dims[i] == b->dims[i] && a->dims[i] == out->dims[i]);
+	}
+
+	if (fast_path_check) {
+		for (size_t i = 0; i < a->n_elements; i++) {
+			out->data_ptr[i] = fn(a->data_ptr[i], b->data_ptr[i]);
+		}
+	} else {
+		size_t broadcast_dims[MAX_DIMS] = {0};
+		size_t broadcast_ndims = 0;
+		enum tensor_status op_status = compute_broadcast_tensor_shape(a, b, &broadcast_ndims, broadcast_dims);
+		if (op_status != TENSOR_OK) {
+			return op_status;
+		}
+
+		CHECK_OR_RETURN_STATUS(broadcast_ndims == out->ndims, TENSOR_ERR_SHAPE, "operation cannot be performed, output tensor dimensions (%zu) don't match the result (%zu)", out->ndims,
+							   broadcast_ndims);
+		for (size_t i = broadcast_ndims; i-- > 0;) {
+			CHECK_OR_RETURN_STATUS(out->dims[i] == broadcast_dims[i], TENSOR_ERR_SHAPE,
+								   "operation cannot be performed, output tensor dimensions (%zu) at %zu place don't match the result dimensions (%zu) at %zu place", out->dims[i], i,
+								   broadcast_dims[i], i);
+		}
+
+		size_t idx[MAX_DIMS] = {0};
+		size_t a_expanded_strides[MAX_DIMS] = {0};
+		size_t b_expanded_strides[MAX_DIMS] = {0};
+		size_t total_elements = 0;
+		compute_expanded_strides(a, broadcast_ndims, broadcast_dims, a_expanded_strides);
+		compute_expanded_strides(b, broadcast_ndims, broadcast_dims, b_expanded_strides);
+		enum tensor_status s = calculate_total_elements(broadcast_ndims, broadcast_dims, &total_elements);
+		if (s != TENSOR_OK) {
+			return s;
+		}
+
+		for (size_t i = 0; i < total_elements; i++) {
+			size_t pos_a = 0;
+			size_t pos_b = 0;
+			size_t pos_out = 0;
+			for (size_t j = broadcast_ndims; j-- > 0;) {
+				pos_a += a_expanded_strides[j] * idx[j];
+				pos_b += b_expanded_strides[j] * idx[j];
+				pos_out += out->strides[j] * idx[j];
+			}
+
+			out->data_ptr[pos_out] = fn(a->data_ptr[pos_a], b->data_ptr[pos_b]);
+
+			idx[broadcast_ndims - 1]++;
+
+			for (size_t j = broadcast_ndims; j-- > 1;) {
+				if (idx[j] == out->dims[j]) {
+					idx[j] = 0;
+					idx[j - 1]++;
+				}
+			}
+		}
+	}
+	return TENSOR_OK;
+}
+
+enum tensor_status tensor_unary_op(const struct tensor *a, struct tensor *out, tensor_unary_op_fn fn) {
+	CHECK_OR_RETURN_STATUS(a != NULL, TENSOR_ERR_ARGUMENT, "input tensor 'source' set to NULL");
+	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "output tensor 'out' set to NULL");
+	CHECK_OR_RETURN_STATUS(out->ndims == a->ndims, TENSOR_ERR_SHAPE, "source tensor and output tensor have different dimensions, source %zu and destination %zu", a->ndims, out->ndims);
+	CHECK_OR_RETURN_STATUS(fn != NULL, TENSOR_ERR_ARGUMENT, "tensor unary operation function is set to NULL");
+
+	for (size_t i = a->ndims; i-- > 0;) {
+		CHECK_OR_RETURN_STATUS(out->dims[i] == a->dims[i], TENSOR_ERR_SHAPE, "source tensor and output tensor have different dimensions for %zu dimension, source: %zu and destination: %zu", i,
+							   a->dims[i], out->dims[i]);
+	}
+
+	size_t index[MAX_DIMS] = {0};
+
+	for (size_t i = 0; i < a->n_elements; i++) {
+		size_t pos_a = 0;
+		size_t pos_out = 0;
+		for (size_t j = a->ndims; j-- > 0;) {
+			pos_a += a->strides[j] * index[j];
+			pos_out += out->strides[j] * index[j];
+		}
+
+		out->data_ptr[pos_out] = fn(a->data_ptr[pos_a]);
+
+		index[a->ndims - 1]++;
+
+		for (size_t j = a->ndims; j-- > 1;) {
+			if (index[j] == a->dims[j]) {
+				index[j] = 0;
+				index[j - 1]++;
+			}
+		}
+	}
+	return TENSOR_OK;
+}
+
+enum tensor_status tensor_add_scalar(const struct tensor *src, float scalar, struct tensor *out) { return tensor_scalar_op(src, out, scalar, op_add); }
+
+enum tensor_status tensor_sub_scalar(const struct tensor *src, float scalar, struct tensor *out) { return tensor_scalar_op(src, out, scalar, op_sub); }
+
+enum tensor_status tensor_div_scalar(const struct tensor *src, float scalar, struct tensor *out) { return tensor_scalar_op(src, out, scalar, op_div); }
+
+enum tensor_status tensor_mul_scalar(const struct tensor *src, float scalar, struct tensor *out) { return tensor_scalar_op(src, out, scalar, op_mul); }
+
+enum tensor_status tensor_scalar_op(const struct tensor *src, struct tensor *out, float scalar, tensor_scalar_op_fn fn) {
+	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "output tensor is set to NULL");
+	CHECK_OR_RETURN_STATUS(out->ndims == src->ndims, TENSOR_ERR_SHAPE, "source tensor and output tensor have different number of dimensions, source %zu destination %zu", src->ndims, out->ndims);
+	CHECK_OR_RETURN_STATUS(fn != NULL, TENSOR_ERR_ARGUMENT, "tensor unary operation function is set to NULL");
+
+	for (size_t i = src->ndims; i-- > 0;) {
+		CHECK_OR_RETURN_STATUS(src->dims[i] == out->dims[i], TENSOR_ERR_SHAPE, "source tensor and output tensor have different dimensions for %zu dimension, source: %zu and destination: %zu", i,
+							   src->dims[i], out->dims[i]);
+	}
+
+	size_t index[MAX_DIMS] = {0};
+
+	for (size_t i = 0; i < src->n_elements; i++) {
+		size_t pos_src = 0;
+		size_t pos_out = 0;
+		for (size_t j = src->ndims; j-- > 0;) {
+			pos_src += src->strides[j] * index[j];
+			pos_out += out->strides[j] * index[j];
+		}
+
+		out->data_ptr[pos_out] = fn(src->data_ptr[pos_src], scalar);
+
+		index[src->ndims - 1]++;
+
+		for (size_t j = src->ndims; j-- > 1;) {
+			if (index[j] == src->dims[j]) {
+				index[j] = 0;
+				index[j - 1]++;
+			}
+		}
+	}
+	return TENSOR_OK;
+}
 
 struct tensor *tensor_sum_along_axis(const struct tensor *a, size_t axis);
 struct tensor *tensor_sum_along_axis_and_copy_to(const struct tensor *src, size_t axis, struct tensor *dst);
 
-void matrix_mat_mul(const struct tensor *a, const struct tensor *b, struct tensor *out) {}
+enum tensor_status matrix_mat_mul(const struct tensor *a, const struct tensor *b, struct tensor *out) { return TENSOR_OK; }
 
 struct tensor *tensor_view(const struct tensor *a, const size_t ndims, const size_t *dims, const size_t *strides) { return NULL; }
 struct tensor *tensor_reshape(const struct tensor *a, const size_t ndims, const size_t *dims) { return NULL; }
@@ -334,11 +502,11 @@ struct tensor *tensor_flatten(const struct tensor *a) { return NULL; }
 struct tensor *tensor_slice(const struct tensor *a, const size_t *starts, const size_t *ends, const size_t *steps) { return NULL; }
 
 struct tensor *tensor_expand(const struct tensor *src, size_t ndims, const size_t *dims) {
-	assert(src && "source tensor set to NULL");
-	assert(ndims && "number of dimensions set to zero");
-	assert(ndims <= MAX_DIMS && "number of dimensions exceed the maximum number of dimensions");
-	assert(ndims >= src->ndims && "tensors can not be expanded, number of dimensions is less than the tensor dimensions");
-	assert(dims && "dimensions set to zero");
+	CHECK_OR_RETURN_NULL(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
+	CHECK_OR_RETURN_NULL(ndims >= 2 && ndims <= MAX_DIMS, TENSOR_ERR_ARGUMENT, "number of dimensions must be greater than or equal to 2 and less than or equal to 8, got %zu", ndims);
+	CHECK_OR_RETURN_NULL(ndims >= src->ndims, TENSOR_ERR_ARGUMENT, "tensors can not be expanded, number of dimensions requested (%zu) is less than the source tensor dimensions (%zu)", ndims,
+						 src->ndims);
+	CHECK_OR_RETURN_NULL(dims != NULL, TENSOR_ERR_ARGUMENT, "output tensor dimensions set to NULL");
 
 	size_t resulting_ndims = ndims;
 	size_t resulting_dims[MAX_DIMS] = {0};
@@ -358,34 +526,69 @@ struct tensor *tensor_expand(const struct tensor *src, size_t ndims, const size_
 				resulting_dims[i] = dims[i];
 				resulting_strides[i] = 0;
 			} else {
-				fprintf(stderr, "tensor cannot be expanded, conflicting dimensions\n");
-				return NULL;
+				SET_ERROR_AND_RETURN_VALUE(TENSOR_ERR_SHAPE, NULL, "tensor cannot be expanded, conflicting dimensions");
 			}
 		}
 	}
 
-	struct tensor *t = (struct tensor *)calloc(1, sizeof(struct tensor));
-	if (!t)
-		return NULL;
+	struct tensor *t = NULL;
+
+	t = (struct tensor *)calloc(1, sizeof(struct tensor));
+	CHECK_OR_RETURN_NULL(t != NULL, TENSOR_ERR_ALLOC, "cannot allocate a new tensor");
+
 	t->data_ptr = src->data_ptr;
 	t->flags = FLAG_TENSOR_VIEW | (src->flags & ~FLAG_TENSOR_CONTIGUOUS);
 	t->ndims = resulting_ndims;
-	memcpy(t->dims, resulting_dims, sizeof(size_t) * MAX_DIMS);
-	memcpy(t->strides, resulting_strides, sizeof(size_t) * MAX_DIMS);
-	t->n_elements = calculate_total_elements(resulting_ndims, resulting_dims);
+	memcpy(t->dims, resulting_dims, sizeof(size_t) * resulting_ndims);
+	memcpy(t->strides, resulting_strides, sizeof(size_t) * resulting_ndims);
+	enum tensor_status s = calculate_total_elements(resulting_ndims, resulting_dims, &t->n_elements);
+	if (s != TENSOR_OK) {
+		free(t);
+		return NULL;
+	}
 	t->st = storage_retain(src->st);
 	if (!t->st) {
 		free(t);
-		return NULL;
+		SET_ERROR_AND_RETURN_VALUE(TENSOR_ERR_ALLOC, NULL, "cannot retain storage for operation");
 	}
 	return t;
 }
 
-void compute_broadcast_tensor_shape(const struct tensor *a, const struct tensor *b, size_t *out_ndims, size_t *out_dims) {
-	assert(a && "tensor a set to NULL");
-	assert(b && "tensor b set to NULL");
-	assert(out_ndims && "number of dimensions output set to NULL");
-	assert(out_dims && "output dimensions set to NULL");
+enum tensor_status compute_expanded_strides(const struct tensor *src, const size_t ndims, const size_t *dims, size_t *strides_out) {
+	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "input source tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(strides_out != NULL, TENSOR_ERR_ARGUMENT, "output stride output array set to NULL");
+	CHECK_OR_RETURN_STATUS(ndims >= 2 && ndims <= MAX_DIMS, TENSOR_ERR_ARGUMENT, "source tensor number of dimensions must be greater than or equal to 2 and less than or equal to 8, got %zu", ndims);
+	CHECK_OR_RETURN_STATUS(ndims >= src->ndims, TENSOR_ERR_ARGUMENT, "tensors can only be expanded, the output must have the same or higher dimension count than the source, got %zu", ndims);
+	CHECK_OR_RETURN_STATUS(dims != NULL, TENSOR_ERR_ARGUMENT, "output dimension array set to NULL");
+
+	size_t resulting_ndims = ndims;
+	size_t missing_ndims = ndims - src->ndims;
+	size_t resulting_strides[MAX_DIMS] = {0};
+
+	for (size_t i = resulting_ndims; i-- > 0;) {
+		if (i < missing_ndims) {
+			resulting_strides[i] = 0;
+		} else {
+			size_t j = i - missing_ndims;
+			if (src->dims[j] == dims[i]) {
+				resulting_strides[i] = src->strides[j];
+			} else if (src->dims[j] == 1) {
+				resulting_strides[i] = 0;
+			} else {
+				memset(strides_out, 0, MAX_DIMS * sizeof(size_t));
+				SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_SHAPE, "tensors cannot be expanded, conflicting dimensions,");
+			}
+		}
+	}
+	memcpy(strides_out, resulting_strides, sizeof(size_t) * resulting_ndims);
+	return TENSOR_OK;
+}
+
+enum tensor_status compute_broadcast_tensor_shape(const struct tensor *a, const struct tensor *b, size_t *out_ndims, size_t *out_dims) {
+	CHECK_OR_RETURN_STATUS(a != NULL, TENSOR_ERR_ARGUMENT, "input tensor 'a' set to NULL");
+	CHECK_OR_RETURN_STATUS(b != NULL, TENSOR_ERR_ARGUMENT, "input tensor 'b' set to NULL");
+	CHECK_OR_RETURN_STATUS(out_ndims != NULL, TENSOR_ERR_ARGUMENT, "output 'number of dimensions' set to NULL");
+	CHECK_OR_RETURN_STATUS(out_dims != NULL, TENSOR_ERR_ARGUMENT, "output 'dimensions' set to NULL");
 
 	size_t result_ndims = a->ndims > b->ndims ? a->ndims : b->ndims;
 	size_t result_dims[MAX_DIMS] = {0};
@@ -406,15 +609,25 @@ void compute_broadcast_tensor_shape(const struct tensor *a, const struct tensor 
 			} else if (tmp_max_dims[i] == 1) {
 				result_dims[i] = tmp_min_dims[j];
 			} else {
-				fprintf(stderr, "tensor cannot be broadcasted, conflicting dimensions\n");
 				*out_ndims = 0;
 				memset(out_dims, 0, MAX_DIMS * sizeof(size_t));
-				return;
+				SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_SHAPE, "tensors cannot be broadcasted, conflicting dimensions,");
 			}
 		}
 	}
 	*out_ndims = result_ndims;
-	memcpy(out_dims, result_dims, MAX_DIMS * sizeof(size_t));
+	memcpy(out_dims, result_dims, sizeof(size_t) * result_ndims);
+	return TENSOR_OK;
 }
+
+/* ------------------------------------------------------------------------------------------------------------------------ */
+
+static float op_add(float a, float b) { return a + b; }
+
+static float op_sub(float a, float b) { return a - b; }
+
+static float op_mul(float a, float b) { return a * b; }
+
+static float op_div(float a, float b) { return a / b; }
 
 /* ------------------------------------------------------------------------------------------------------------------------ */
