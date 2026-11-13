@@ -2,6 +2,7 @@
 #define INTERNAL_H
 
 #include "../include/lib.h"
+#include <stdatomic.h>
 #include <stdlib.h>
 
 #define ALIGNMENT_WIDTH 32
@@ -53,6 +54,31 @@ void tensor_error_report(enum tensor_status, const char *file, int line, const c
 		}                                                                                                                                                                                              \
 	} while (0)
 
+#define CHECK_OR_RETURN_VALUE(cond, status, return_value, ...)                                                                                                                                         \
+	do {                                                                                                                                                                                               \
+		if (TENSOR_UNLIKELY(!(cond))) {                                                                                                                                                                \
+			tensor_error_report((status), __FILE__, __LINE__, __func__, __VA_ARGS__);                                                                                                                  \
+			return return_value;                                                                                                                                                                       \
+		}                                                                                                                                                                                              \
+	} while (0)
+
+#define SET_ERROR(status, ...)                                                                                                                                                                         \
+	do {                                                                                                                                                                                               \
+		tensor_error_report((status), __FILE__, __LINE__, __func__, __VA_ARGS__);                                                                                                                      \
+	} while (0)
+
+#define SET_ERROR_AND_RETURN_STATUS(status, ...)                                                                                                                                                       \
+	do {                                                                                                                                                                                               \
+		tensor_error_report((status), __FILE__, __LINE__, __func__, __VA_ARGS__);                                                                                                                      \
+		return status;                                                                                                                                                                                 \
+	} while (0)
+
+#define SET_ERROR_AND_RETURN_VALUE(status, return_value, ...)                                                                                                                                          \
+	do {                                                                                                                                                                                               \
+		tensor_error_report((status), __FILE__, __LINE__, __func__, __VA_ARGS__);                                                                                                                      \
+		return return_value;                                                                                                                                                                           \
+	} while (0)
+
 #define CHECK_OR_RETURN_NULL(cond, status, ...)                                                                                                                                                        \
 	do {                                                                                                                                                                                               \
 		if (TENSOR_UNLIKELY(!(cond))) {                                                                                                                                                                \
@@ -82,6 +108,7 @@ void tensor_error_report(enum tensor_status, const char *file, int line, const c
 	do {                                                                                                                                                                                               \
 		if (TENSOR_UNLIKELY(!(cond))) {                                                                                                                                                                \
 			tensor_error_report(TENSOR_ERR_INTERNAL, __FILE__, __LINE__, __func__, __VA_ARGS__);                                                                                                       \
+			tensor_error_handler_print(tensor_last_error());                                                                                                                                           \
 			abort();                                                                                                                                                                                   \
 		}                                                                                                                                                                                              \
 	} while (0)
