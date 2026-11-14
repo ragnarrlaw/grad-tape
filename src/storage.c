@@ -22,7 +22,7 @@ struct storage *storage_init(size_t n_elements) {
 	float *block = NULL;
 	struct storage *s = NULL;
 
-	CHECK_OR_RETURN_NULL(SIZE_MAX / sizeof(float) => n_elements, TENSOR_ERR_OVERFLOW, "size_t overflow for total size required for allocating storage");
+	CHECK_OR_RETURN_NULL(SIZE_MAX / sizeof(float) >= n_elements, TENSOR_ERR_OVERFLOW, "size_t overflow for total size required for allocating storage");
 	size_t size = align_size(ALIGNMENT_WIDTH, n_elements * sizeof(float));
 
 	block = (float *)aligned_alloc(ALIGNMENT_WIDTH, size);
