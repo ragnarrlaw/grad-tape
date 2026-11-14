@@ -133,7 +133,7 @@ struct tensor *tensor_sum_along_axis_and_copy_to(const struct tensor *src, size_
 
 enum tensor_status matrix_mat_mul(const struct tensor *a, const struct tensor *b, struct tensor *out);
 
-struct tensor *tensor_view(const struct tensor *a, const size_t ndims, const size_t *dims, const size_t *strides);
+struct tensor *tensor_view(const struct tensor *src, size_t offset, const size_t ndims, const size_t *dims, const size_t *strides);
 struct tensor *tensor_reshape(const struct tensor *a, const size_t ndims, const size_t *dims);
 struct tensor *tensor_transpose(const struct tensor *a, struct tensor *out);
 struct tensor *tensor_flatten(const struct tensor *a);

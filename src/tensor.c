@@ -287,7 +287,7 @@ static enum tensor_status calculate_total_elements(const size_t ndims, const siz
 	size_t total = 1;
 	for (size_t i = ndims; i-- > 0;) {
 		CHECK_OR_RETURN_STATUS(dims[i] != 0, TENSOR_ERR_ARGUMENT, "tensor dimension %zu set to zero", i);
-		CHECK_OR_RETURN_STATUS(total < SIZE_MAX / dims[i], TENSOR_ERR_OVERFLOW, "total number of elements exceed the maximum number of permitted elements");
+		CHECK_OR_RETURN_STATUS(total <= SIZE_MAX / dims[i], TENSOR_ERR_OVERFLOW, "total number of elements exceed the maximum number of permitted elements");
 		total *= dims[i];
 	}
 	*n_elements = total;
@@ -490,17 +490,6 @@ enum tensor_status tensor_scalar_op(const struct tensor *src, struct tensor *out
 	return TENSOR_OK;
 }
 
-struct tensor *tensor_sum_along_axis(const struct tensor *a, size_t axis);
-struct tensor *tensor_sum_along_axis_and_copy_to(const struct tensor *src, size_t axis, struct tensor *dst);
-
-enum tensor_status matrix_mat_mul(const struct tensor *a, const struct tensor *b, struct tensor *out) { return TENSOR_OK; }
-
-struct tensor *tensor_view(const struct tensor *a, const size_t ndims, const size_t *dims, const size_t *strides) { return NULL; }
-struct tensor *tensor_reshape(const struct tensor *a, const size_t ndims, const size_t *dims) { return NULL; }
-struct tensor *tensor_transpose(const struct tensor *a, struct tensor *out) { return NULL; }
-struct tensor *tensor_flatten(const struct tensor *a) { return NULL; }
-struct tensor *tensor_slice(const struct tensor *a, const size_t *starts, const size_t *ends, const size_t *steps) { return NULL; }
-
 struct tensor *tensor_expand(const struct tensor *src, size_t ndims, const size_t *dims) {
 	CHECK_OR_RETURN_NULL(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
 	CHECK_OR_RETURN_NULL(ndims >= 2 && ndims <= MAX_DIMS, TENSOR_ERR_ARGUMENT, "number of dimensions must be greater than or equal to 2 and less than or equal to 8, got %zu", ndims);
@@ -629,5 +618,101 @@ static float op_sub(float a, float b) { return a - b; }
 static float op_mul(float a, float b) { return a * b; }
 
 static float op_div(float a, float b) { return a / b; }
+
+/* ------------------------------------------------------------------------------------------------------------------------ */
+
+struct tensor *tensor_sum_along_axis(const struct tensor *a, size_t axis);
+struct tensor *tensor_sum_along_axis_and_copy_to(const struct tensor *src, size_t axis, struct tensor *dst);
+
+enum tensor_status matrix_mat_mul(const struct tensor *a, const struct tensor *b, struct tensor *out) { return TENSOR_OK; }
+
+struct tensor *tensor_view(const struct tensor *src, size_t offset, const size_t ndims, const size_t *dims, const size_t *strides) {
+	CHECK_OR_RETURN_NULL(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
+	CHECK_OR_RETURN_NULL(ndims >= 2 && ndims <= MAX_DIMS, TENSOR_ERR_ARGUMENT, "number of dimensions should be greater than or equal to 2 and less than or equal to 8, given %zu", ndims);
+	CHECK_OR_RETURN_NULL(dims != NULL, TENSOR_ERR_ARGUMENT, "dimensions array set to NULL");
+	CHECK_OR_RETURN_NULL(strides != NULL, TENSOR_ERR_ARGUMENT, "strides array set to NULL");
+	for (size_t i = ndims; i-- > 0;) {
+		CHECK_OR_RETURN_NULL(dims[i] != 0, TENSOR_ERR_SHAPE, "dimension %zu set to zero", i);
+	}
+	size_t nearest_cell_idx = (size_t)(src->data_ptr - src->st->block_ptr); // incase if the source is a view itself
+	size_t furthest_cell_idx = 0;											// the maximum index it can grow to
+	for (size_t i = ndims; i-- > 0;) {
+		furthest_cell_idx += strides[i] * (dims[i] - 1);
+	}
+	// nearest_cell_idx + offset means the starting point
+	// furthest_cell_idx + (nearest_cell_idx + offset) means the ending point
+	CHECK_OR_RETURN_NULL((nearest_cell_idx + offset) < src->st->n_elements, TENSOR_ERR_LAYOUT, "memory out of bounds reached, view cannot be created");
+	CHECK_OR_RETURN_NULL((furthest_cell_idx + nearest_cell_idx + offset) < src->st->n_elements, TENSOR_ERR_LAYOUT, "memory out of bounds reached, view cannot be created");
+
+	size_t resulting_n_elements = 0;
+	enum tensor_status s = calculate_total_elements(ndims, dims, &resulting_n_elements);
+	if (s != TENSOR_OK) {
+		return NULL;
+	}
+
+	bool is_contiguous = true && strides[ndims - 1] == 1;
+	for (size_t i = ndims; i-- > 1;) {
+		if (strides[i - 1] != dims[i] * strides[i]) {
+			is_contiguous = false;
+			break;
+		}
+	}
+
+	struct tensor *t = calloc(1, sizeof(struct tensor));
+	CHECK_OR_RETURN_NULL(t != NULL, TENSOR_ERR_ALLOC, "memory allocation error, a new tensor cannot be allocated");
+
+	t->n_elements = resulting_n_elements;
+	t->data_ptr = src->data_ptr + offset;
+	t->ndims = ndims;
+	struct storage *st = storage_retain(src->st);
+	if (!st) {
+		free(t);
+		return NULL;
+	}
+	t->st = st;
+	memcpy(t->dims, dims, ndims * sizeof(size_t));
+	memcpy(t->strides, strides, ndims * sizeof(size_t));
+	t->flags = FLAG_TENSOR_VIEW | (is_contiguous ? FLAG_TENSOR_CONTIGUOUS : 0);
+	return t;
+}
+
+struct tensor *tensor_slice(const struct tensor *src, const size_t *starts, const size_t *ends, const size_t *steps) { return NULL; }
+
+struct tensor *tensor_reshape(const struct tensor *src, const size_t ndims, const size_t *dims) {
+	CHECK_OR_RETURN_NULL(src != NULL, TENSOR_ERR_ARGUMENT, "soruce tensor set to NULL");
+	CHECK_OR_RETURN_NULL(ndims >= 2 && ndims <= MAX_DIMS, TENSOR_ERR_ARGUMENT, "number of dimensions should be greater than or equal to 2 and less than or equal to 8, given %zu", ndims);
+	CHECK_OR_RETURN_NULL(dims != NULL, TENSOR_ERR_ARGUMENT, "dimensions array set to NULL");
+	for (size_t i = ndims; i-- > 0;) {
+		CHECK_OR_RETURN_NULL(dims[i] != 0, TENSOR_ERR_SHAPE, "dimension %zu set to zero", i);
+	}
+	size_t n_elements = 0;
+	enum tensor_status s = calculate_total_elements(ndims, dims, &n_elements);
+	if (s != TENSOR_OK) {
+		return NULL;
+	}
+	CHECK_OR_RETURN_NULL(n_elements == src->n_elements, TENSOR_ERR_SHAPE, "total number of elements in the resulting tensor and the source tensor must match, source: %zu result: %zu", src->n_elements,
+						 n_elements);
+
+	// on the source
+	bool is_src_contiguous = src->flags & FLAG_TENSOR_CONTIGUOUS && src->strides[src->ndims - 1];
+	for (size_t i = src->ndims; i-- > 1;) {
+		if (src->strides[i - 1] != src->dims[i] * src->strides[i]) {
+			is_src_contiguous = false;
+			break;
+		}
+	}
+
+	CHECK_OR_RETURN_NULL(is_src_contiguous == true, TENSOR_ERR_LAYOUT, "tensor is not contiguous, clone the tensor first");
+
+	size_t new_strides[MAX_DIMS] = {0};
+	if (calculate_strides(ndims, dims, new_strides) != TENSOR_OK) {
+		return NULL;
+	}
+	return tensor_view(src, 0, ndims, dims, new_strides);
+}
+
+struct tensor *tensor_transpose(const struct tensor *src, struct tensor *out) { return NULL; }
+
+struct tensor *tensor_flatten(const struct tensor *a) { return NULL; }
 
 /* ------------------------------------------------------------------------------------------------------------------------ */
