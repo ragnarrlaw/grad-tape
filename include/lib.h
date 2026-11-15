@@ -12,6 +12,7 @@
 struct rand_state;
 struct storage;
 struct tensor;
+struct tensor_slice_range;
 struct tape;
 struct node;
 struct tensor_error;
@@ -30,6 +31,12 @@ enum tensor_status {
 	TENSOR_ERR_IO,				/* a file couldn't be opened or read, or has the wrong format (the MNIST loader) */
 	TENSOR_ERR_NOT_IMPLEMENTED, /* a stub, so calling it fails loudly instead of doing nothing */
 	TENSOR_ERR_INTERNAL,		/* a bug inside the library (used by INTERNAL_ASSERT just before it aborts) */
+};
+
+struct tensor_slice_range {
+  size_t start;
+  size_t end;
+  size_t step;
 };
 
 struct tensor_error {
@@ -129,15 +136,16 @@ enum tensor_status tensor_mul_scalar(const struct tensor *a, float val, struct t
 enum tensor_status tensor_scalar_op(const struct tensor *a, struct tensor *out, float scalar, tensor_scalar_op_fn fn);
 
 struct tensor *tensor_sum_along_axis(const struct tensor *a, size_t axis);
-struct tensor *tensor_sum_along_axis_and_copy_to(const struct tensor *src, size_t axis, struct tensor *dst);
+enum tensor_status tensor_sum_along_axis_and_add_to(const struct tensor *src, size_t axis, struct tensor *dst);
 
 enum tensor_status matrix_mat_mul(const struct tensor *a, const struct tensor *b, struct tensor *out);
 
 struct tensor *tensor_view(const struct tensor *src, size_t offset, const size_t ndims, const size_t *dims, const size_t *strides);
 struct tensor *tensor_reshape(const struct tensor *a, const size_t ndims, const size_t *dims);
-struct tensor *tensor_transpose(const struct tensor *a, struct tensor *out);
-struct tensor *tensor_flatten(const struct tensor *a);
-struct tensor *tensor_slice(const struct tensor *a, const size_t *starts, const size_t *ends, const size_t *steps);
+struct tensor *tensor_transpose(const struct tensor *src);
+struct tensor *tensor_flatten(const struct tensor *a, size_t start_from_dim);
+struct tensor *tensor_slice(const struct tensor *src, size_t n_ranges, const struct tensor_slice_range *ranges);
+struct tensor *tensor_slice_dim(const struct tensor *src, const size_t dim_to_slice, const size_t start, const size_t end, const size_t step);
 struct tensor *tensor_expand(const struct tensor *src, size_t ndims, const size_t *dims);
 enum tensor_status compute_broadcast_tensor_shape(const struct tensor *a, const struct tensor *b, size_t *out_ndims, size_t *out_dims);
 
