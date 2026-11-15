@@ -17,7 +17,8 @@
 enum tensor_status calculate_strides(const size_t ndims, const size_t *dims, size_t *strides_out);
 enum tensor_status calculate_fans(size_t ndims, const size_t *dims, size_t *fan_in, size_t *fan_out);
 static enum tensor_status calculate_total_elements(const size_t ndims, const size_t *dims, size_t *n_elements);
-static enum tensor_status unroll_flat_index(const size_t index, const size_t ndims, const size_t *dims, size_t *decoded);
+// need this guy for multi-thread cases, when giving blocks of starting points to threads as starting points.
+void unroll_flat_index(const size_t index, const size_t ndims, const size_t *dims, size_t *out_index);
 enum tensor_status compute_expanded_strides(const struct tensor *src, const size_t ndims, const size_t *dims, size_t *strides_out);
 static float op_add(float a, float b);
 static float op_sub(float a, float b);
@@ -295,10 +296,10 @@ static enum tensor_status calculate_total_elements(const size_t ndims, const siz
 	return TENSOR_OK;
 }
 
-static enum tensor_status unroll_flat_index(const size_t index, const size_t ndims, const size_t *dims, size_t *out_index) {
-	CHECK_OR_RETURN_STATUS(ndims >= 2 && ndims <= MAX_DIMS, TENSOR_ERR_ARGUMENT, "number of dimensions should be greater than or equal to 2 and less than or equal to 8");
-	CHECK_OR_RETURN_STATUS(dims != NULL, TENSOR_ERR_ARGUMENT, "dimensions set to NULL");
-	CHECK_OR_RETURN_STATUS(out_index != NULL, TENSOR_ERR_ARGUMENT, "index output array is set to NULL");
+void unroll_flat_index(const size_t index, const size_t ndims, const size_t *dims, size_t *out_index) {
+	INTERNAL_ASSERT(ndims >= 2 && ndims <= MAX_DIMS, "number of dimensions should be greater than or equal to 2 and less than or equal to 8");
+	INTERNAL_ASSERT(dims != NULL, "dimensions set to NULL");
+	INTERNAL_ASSERT(out_index != NULL, "index output array is set to NULL");
 	for (size_t i = ndims; i-- > 0;) {
 		INTERNAL_ASSERT(dims[i] > 0, "zero dimension detected in the list of dimensions");
 	}
@@ -308,7 +309,6 @@ static enum tensor_status unroll_flat_index(const size_t index, const size_t ndi
 		remaining = remaining / dims[i];
 	}
 	INTERNAL_ASSERT(remaining == 0, "index given is out of bounds, returned with %zu remaining", remaining);
-	return TENSOR_OK;
 }
 
 /* use only to initialize weights not bias */
@@ -706,11 +706,52 @@ struct tensor *tensor_reshape(const struct tensor *src, const size_t ndims, cons
 }
 
 struct tensor *tensor_slice(const struct tensor *src, size_t n_ranges, const struct tensor_slice_range *ranges) {
-  return NULL;
+	CHECK_OR_RETURN_NULL(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
+	CHECK_OR_RETURN_NULL(ranges != NULL, TENSOR_ERR_ARGUMENT, "slice ranges set to NULL");
+	CHECK_OR_RETURN_NULL(n_ranges == src->ndims, TENSOR_ERR_ARGUMENT, "slicing require each dimension to have a dedicated slice range struct");
+
+	size_t new_ndims = src->ndims;
+	size_t new_dims[MAX_DIMS] = {0};
+	size_t new_strides[MAX_DIMS] = {0};
+	// calculate the starting point - number of elements to shift through the use of starts
+	size_t offset = 0;
+	memcpy(new_strides, src->strides, src->ndims * sizeof(size_t));
+
+	for (size_t i = 0; i < src->ndims; i++) {
+		CHECK_OR_RETURN_NULL(ranges[i].end <= src->dims[i], TENSOR_ERR_ARGUMENT, "range end %zu for dimension %zu set exceeds the dimension count of the dimension %zu", ranges[i].end, i,
+							 src->dims[i]);
+		CHECK_OR_RETURN_NULL(ranges[i].step >= 1, TENSOR_ERR_ARGUMENT, "range step for dimension %zu must be greater than or equal to 1", i);
+		CHECK_OR_RETURN_NULL(ranges[i].end > ranges[i].start, TENSOR_ERR_ARGUMENT, "range start must be less than range end, for the %zu dimesion, given, end: %zu start: %zu", i, ranges[i].end,
+							 ranges[i].start);
+		// new_dims[i] = (ranges[i].end - ranges[i].start + ranges[i].step - 1) / ranges[i].step; // this could overflow if the step is SIZE_MAX
+		new_dims[i] = (ranges[i].end - ranges[i].start) / ranges[i].step + ((ranges[i].end - ranges[i].start) % ranges[i].step != 0); // this avoids the overflow case
+		new_strides[i] *= ranges[i].step;
+		offset += ranges[i].start * src->strides[i];
+	}
+	return tensor_view(src, offset, new_ndims, new_dims, new_strides);
 }
 
-struct tensor *tensor_slice_dim(const struct tensor *src, const size_t dim_to_slice, const size_t start, const size_t end, const size_t step) { 
-  return NULL; 
+struct tensor *tensor_slice_dim(const struct tensor *src, const size_t dim_to_slice, const size_t start, const size_t end, const size_t step) {
+	CHECK_OR_RETURN_NULL(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
+	CHECK_OR_RETURN_NULL(dim_to_slice < src->ndims, TENSOR_ERR_ARGUMENT, "dimension to slice must be a dimension in the tensor");
+	CHECK_OR_RETURN_NULL(end <= src->dims[dim_to_slice], TENSOR_ERR_ARGUMENT, "slice end of dimension %zu must no exceed the maximum dimension count of the dimension %zu", dim_to_slice,
+						 src->dims[dim_to_slice]);
+	CHECK_OR_RETURN_NULL(start < end, TENSOR_ERR_ARGUMENT, "slice start must be less than slice end");
+
+	struct tensor_slice_range ranges[MAX_DIMS];
+
+	for (size_t i = 0; i < src->ndims; i++) {
+		if (i == dim_to_slice) {
+			ranges[i].start = start;
+			ranges[i].end = end;
+			ranges[i].step = step;
+		} else {
+			ranges[i].start = 0;
+			ranges[i].end = src->dims[i];
+			ranges[i].step = 1;
+		}
+	}
+	return tensor_slice(src, src->ndims, ranges);
 }
 
 struct tensor *tensor_transpose(const struct tensor *src) {
