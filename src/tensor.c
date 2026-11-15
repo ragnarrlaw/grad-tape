@@ -61,7 +61,31 @@ cleanup:
 	return NULL;
 }
 
-struct tensor *tensor_init_bias(size_t n_outputs) { return NULL; }
+size_t tensor_ndims(struct tensor *t) {
+	CHECK_OR_RETURN_VALUE(t != NULL, TENSOR_ERR_ARGUMENT, 0, "tensor is set to NULL");
+	return t->ndims;
+}
+
+size_t tensor_nelements(struct tensor *t) {
+	CHECK_OR_RETURN_VALUE(t != NULL, TENSOR_ERR_ARGUMENT, 0, "tensor is set to NULL");
+	return t->n_elements;
+}
+
+const size_t *tensor_dims(struct tensor *t) {
+	CHECK_OR_RETURN_VALUE(t != NULL, TENSOR_ERR_ARGUMENT, 0, "tensor is set to NULL");
+	return (const size_t *)t->dims;
+}
+
+const size_t *tensor_strides(struct tensor *t) {
+	CHECK_OR_RETURN_VALUE(t != NULL, TENSOR_ERR_ARGUMENT, 0, "tensor is set to NULL");
+	return (const size_t *)t->strides;
+}
+
+struct tensor *tensor_init_bias(size_t n_outputs) {
+	CHECK_OR_RETURN_NULL(n_outputs > 0, TENSOR_ERR_ARGUMENT, "number of elements in the tensor set to zero");
+	size_t dims[2] = {1, n_outputs};
+	return tensor_zero(2, dims);
+}
 
 struct tensor *tensor_fill(const size_t ndims, const size_t *dims, float value) {
 	struct tensor *t = tensor_init(ndims, dims);
