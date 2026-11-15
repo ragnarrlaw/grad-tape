@@ -40,6 +40,31 @@ struct tensor {
 
 void tensor_error_report(enum tensor_status, const char *file, int line, const char *func, const char *fmt, ...) __attribute__((format(printf, 5, 6)));
 
+enum operation {
+	ADD,
+	MUL,
+	SUB,
+	DIV,
+	LEAF, // for nodes with no parents
+	RELU,
+	TANH,
+	MSE,
+	SIGMOID,
+};
+
+struct node {
+	struct tensor *data;
+	struct tensor *gradients;
+	struct node *parents[MAX_PARENTS_PER_NODE];
+	enum operation op;
+};
+
+struct tape {
+	struct node **list;
+	size_t capacity;
+	size_t length;
+};
+
 #if defined(__GNUC__) || defined(__clang__)
 #define TENSOR_UNLIKELY(x) __builtin_expect(!!(x), 0)
 #else
