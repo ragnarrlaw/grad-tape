@@ -34,9 +34,9 @@ enum tensor_status {
 };
 
 struct tensor_slice_range {
-  size_t start;
-  size_t end;
-  size_t step;
+	size_t start;
+	size_t end;
+	size_t step;
 };
 
 struct tensor_error {
@@ -54,31 +54,6 @@ void tensor_clear_error(void);
 void tensor_set_error_handler(tensor_error_handler_fn handler);
 void tensor_error_handler_print(const struct tensor_error *error);
 const char *tensor_status_name(enum tensor_status status);
-
-enum operation {
-	ADD,
-	MUL,
-	SUB,
-	DIV,
-	LEAF, // for nodes with no parents
-	RELU,
-	TANH,
-	MSE,
-	SIGMOID,
-};
-
-struct node {
-	struct tensor *data;
-	struct tensor *gradients;
-	struct node *parents[MAX_PARENTS_PER_NODE];
-	enum operation op;
-};
-
-struct tape {
-	struct node **list;
-	size_t capacity;
-	size_t length;
-};
 
 struct tape *tape_init(size_t capacity);
 void tape_add_node(struct tape *t, struct node *n);
@@ -104,6 +79,10 @@ void rng_linear_block_fill_uniform_f32(struct rand_state *r, float *dst, size_t 
 void rng_linear_block_fill_normal_f32(struct rand_state *r, float *dst, size_t n, float mean, float stddev);
 void rng_shuffle_float_array(struct rand_state *r, float *arr, size_t n);
 
+size_t tensor_nelements(struct tensor *t);
+size_t tensor_ndims(struct tensor *t);
+const size_t *tensor_dims(struct tensor *t);
+const size_t *tensor_strides(struct tensor *t);
 struct tensor *tensor_init(const size_t ndims, const size_t *dims);
 struct tensor *tensor_init_bias(size_t n_outptus);
 struct tensor *tensor_fill(const size_t ndims, const size_t *dims, float value);
