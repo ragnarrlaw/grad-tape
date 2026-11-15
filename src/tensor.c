@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* ------------------------------------------------------------------------------------------------------------------------ */
 
@@ -621,11 +622,6 @@ static float op_div(float a, float b) { return a / b; }
 
 /* ------------------------------------------------------------------------------------------------------------------------ */
 
-struct tensor *tensor_sum_along_axis(const struct tensor *a, size_t axis);
-struct tensor *tensor_sum_along_axis_and_copy_to(const struct tensor *src, size_t axis, struct tensor *dst);
-
-enum tensor_status matrix_mat_mul(const struct tensor *a, const struct tensor *b, struct tensor *out) { return TENSOR_OK; }
-
 struct tensor *tensor_view(const struct tensor *src, size_t offset, const size_t ndims, const size_t *dims, const size_t *strides) {
 	CHECK_OR_RETURN_NULL(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
 	CHECK_OR_RETURN_NULL(ndims >= 2 && ndims <= MAX_DIMS, TENSOR_ERR_ARGUMENT, "number of dimensions should be greater than or equal to 2 and less than or equal to 8, given %zu", ndims);
@@ -676,8 +672,6 @@ struct tensor *tensor_view(const struct tensor *src, size_t offset, const size_t
 	return t;
 }
 
-struct tensor *tensor_slice(const struct tensor *src, const size_t *starts, const size_t *ends, const size_t *steps) { return NULL; }
-
 struct tensor *tensor_reshape(const struct tensor *src, const size_t ndims, const size_t *dims) {
 	CHECK_OR_RETURN_NULL(src != NULL, TENSOR_ERR_ARGUMENT, "soruce tensor set to NULL");
 	CHECK_OR_RETURN_NULL(ndims >= 2 && ndims <= MAX_DIMS, TENSOR_ERR_ARGUMENT, "number of dimensions should be greater than or equal to 2 and less than or equal to 8, given %zu", ndims);
@@ -711,8 +705,147 @@ struct tensor *tensor_reshape(const struct tensor *src, const size_t ndims, cons
 	return tensor_view(src, 0, ndims, dims, new_strides);
 }
 
-struct tensor *tensor_transpose(const struct tensor *src, struct tensor *out) { return NULL; }
+struct tensor *tensor_slice(const struct tensor *src, size_t n_ranges, const struct tensor_slice_range *ranges) {
+  return NULL;
+}
 
-struct tensor *tensor_flatten(const struct tensor *a) { return NULL; }
+struct tensor *tensor_slice_dim(const struct tensor *src, const size_t dim_to_slice, const size_t start, const size_t end, const size_t step) { 
+  return NULL; 
+}
+
+struct tensor *tensor_transpose(const struct tensor *src) {
+	CHECK_OR_RETURN_NULL(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
+	CHECK_OR_RETURN_NULL(src->ndims >= 2, TENSOR_ERR_SHAPE, "source tensor must have at least 2 dimensions");
+	CHECK_OR_RETURN_NULL(src->dims != NULL, TENSOR_ERR_ARGUMENT, "source tensor dimensions are set to NULL");
+	CHECK_OR_RETURN_NULL(src->strides != NULL, TENSOR_ERR_ARGUMENT, "source tensor strides are set to NULL");
+	size_t new_dims[MAX_DIMS] = {0};
+	size_t new_strides[MAX_DIMS] = {0};
+	size_t tmp = 0;
+	memcpy(new_dims, src->dims, src->ndims * sizeof(size_t));
+	tmp = new_dims[src->ndims - 1];
+	new_dims[src->ndims - 1] = new_dims[src->ndims - 2];
+	new_dims[src->ndims - 2] = tmp;
+	memcpy(new_strides, src->strides, src->ndims * sizeof(size_t));
+	tmp = 0;
+	tmp = new_strides[src->ndims - 1];
+	new_strides[src->ndims - 1] = new_strides[src->ndims - 2];
+	new_strides[src->ndims - 2] = tmp;
+	return tensor_view(src, 0, src->ndims, new_dims, new_strides);
+}
+
+struct tensor *tensor_flatten(const struct tensor *src, size_t start_from_dim_idx) {
+	CHECK_OR_RETURN_NULL(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
+	CHECK_OR_RETURN_NULL(start_from_dim_idx <= src->ndims - 1, TENSOR_ERR_ARGUMENT, "dimension to start from exceeds the total number of dimensions in the tensor");
+
+	size_t new_dims[MAX_DIMS] = {0};
+	size_t new_ndims = start_from_dim_idx + 1;
+	size_t elem_count = 1;
+
+	for (size_t i = 0; i < src->ndims; i++) {
+		if (i < start_from_dim_idx) {
+			new_dims[i] = src->dims[i];
+		} else {
+			elem_count *= src->dims[i];
+		}
+	}
+	if (new_ndims < 2) {
+		new_dims[start_from_dim_idx] = 1;
+		new_dims[start_from_dim_idx + 1] = elem_count;
+		new_ndims += 1;
+	} else {
+		new_dims[start_from_dim_idx] = elem_count;
+	}
+	return tensor_reshape(src, new_ndims, new_dims);
+}
+
+struct tensor *tensor_sum_along_axis(const struct tensor *src, size_t axis) {
+	CHECK_OR_RETURN_NULL(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
+	CHECK_OR_RETURN_NULL(axis < src->ndims, TENSOR_ERR_ARGUMENT, "axis cannot exceed the total number of dimensions in the source tensor");
+
+	size_t new_ndims = src->ndims;
+	size_t new_dims[MAX_DIMS] = {0};
+	memcpy(new_dims, src->dims, src->ndims * sizeof(size_t));
+	new_dims[axis] = 1;
+
+	struct tensor *t = tensor_zero(new_ndims, new_dims);
+	if (t == NULL) {
+		return NULL;
+	}
+	size_t op_strides[MAX_DIMS] = {0};
+	memcpy(op_strides, t->strides, t->ndims * sizeof(size_t));
+	op_strides[axis] = 0;
+
+	size_t src_idx[MAX_DIMS] = {0};
+
+	for (size_t j = 0; j < src->n_elements; j++) {
+		size_t s_idx = 0;
+		size_t t_idx = 0;
+		for (size_t l = src->ndims; l-- > 0;) {
+			s_idx += src->strides[l] * src_idx[l];
+			t_idx += op_strides[l] * src_idx[l];
+		}
+		t->data_ptr[t_idx] += src->data_ptr[s_idx];
+		src_idx[src->ndims - 1]++;
+		for (size_t l = src->ndims; l-- > 1;) {
+			if (src_idx[l] == src->dims[l]) {
+				src_idx[l] = 0;
+				src_idx[l - 1]++;
+			} else {
+				break;
+			}
+		}
+	}
+	return t;
+}
+
+enum tensor_status tensor_sum_along_axis_and_add_to(const struct tensor *src, size_t axis, struct tensor *dst) {
+	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(axis < src->ndims, TENSOR_ERR_ARGUMENT, "axis cannot exceed the total number of dimensions in the source tensor");
+	CHECK_OR_RETURN_STATUS(dst != NULL, TENSOR_ERR_ARGUMENT, "output tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(src->ndims == dst->ndims, TENSOR_ERR_SHAPE, "source tensor and destination tensor have a different dimensions count");
+
+	for (size_t i = 0; i < src->ndims; i++) {
+		if (i == axis) {
+			CHECK_OR_RETURN_STATUS(dst->dims[axis] == 1, TENSOR_ERR_SHAPE, "destination tensor has a different shape, sum along dim %zu must have 1 as the dimension", axis);
+		} else {
+			CHECK_OR_RETURN_STATUS(src->dims[i] == dst->dims[i], TENSOR_ERR_SHAPE, "source tensor and destination tensor have a different dimensions at %zu, source: %zu destination: %zu", i,
+								   src->dims[i], dst->dims[i]);
+		}
+	}
+
+	size_t op_strides[MAX_DIMS] = {0};
+	memcpy(op_strides, src->strides, src->ndims * sizeof(size_t));
+	op_strides[axis] = 0;
+
+	size_t src_idx[MAX_DIMS] = {0};
+
+	for (size_t j = 0; j < src->n_elements; j++) {
+		size_t s_idx = 0;
+		size_t dst_idx = 0;
+		for (size_t l = src->ndims; l-- > 0;) {
+			s_idx += src->strides[l] * src_idx[l];
+			dst_idx += op_strides[l] * src_idx[l];
+		}
+		dst->data_ptr[dst_idx] += src->data_ptr[s_idx];
+		src_idx[src->ndims - 1]++;
+		for (size_t l = src->ndims; l-- > 1;) {
+			if (src_idx[l] == src->dims[l]) {
+				src_idx[l] = 0;
+				src_idx[l - 1]++;
+			} else {
+				break;
+			}
+		}
+	}
+	return TENSOR_OK;
+}
+
+enum tensor_status matrix_mat_mul(const struct tensor *a, const struct tensor *b, struct tensor *out) { return TENSOR_OK; }
 
 /* ------------------------------------------------------------------------------------------------------------------------ */
+
+#ifdef TENSOR_TEST
+
+#include "../test/test.h"
+
+#endif /* ifdef TENSOR_TEST */
