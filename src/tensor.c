@@ -84,10 +84,10 @@ const size_t *tensor_strides(struct tensor *t) {
 struct tensor *tensor_init_bias(size_t n_outputs) {
 	CHECK_OR_RETURN_NULL(n_outputs > 0, TENSOR_ERR_ARGUMENT, "number of elements in the tensor set to zero");
 	size_t dims[2] = {1, n_outputs};
-	return tensor_zero(2, dims);
+	return tensor_init_zero(2, dims);
 }
 
-struct tensor *tensor_fill(const size_t ndims, const size_t *dims, float value) {
+struct tensor *tensor_init_fill(const size_t ndims, const size_t *dims, float value) {
 	struct tensor *t = tensor_init(ndims, dims);
 	if (!t) {
 		return NULL;
@@ -97,16 +97,16 @@ struct tensor *tensor_fill(const size_t ndims, const size_t *dims, float value) 
 	return t;
 }
 
-struct tensor *tensor_zero(const size_t ndims, const size_t *dims) { return tensor_fill(ndims, dims, 0.0f); }
+struct tensor *tensor_init_zero(const size_t ndims, const size_t *dims) { return tensor_init_fill(ndims, dims, 0.0f); }
 
-struct tensor *tensor_one(const size_t ndims, const size_t *dims) { return tensor_fill(ndims, dims, 1.0f); }
+struct tensor *tensor_init_one(const size_t ndims, const size_t *dims) { return tensor_init_fill(ndims, dims, 1.0f); }
 
-struct tensor *tensor_eye(const size_t ndims, const size_t *dims) {
+struct tensor *tensor_init_eye(const size_t ndims, const size_t *dims) {
 	CHECK_OR_RETURN_NULL(dims != NULL, TENSOR_ERR_ARGUMENT, "dimension array set to NULL");
 	CHECK_OR_RETURN_NULL(ndims == 2, TENSOR_ERR_ARGUMENT, "only 2 dimensional tensors are permitted for allocation using eye, given %zu", ndims);
 	CHECK_OR_RETURN_NULL(dims[ndims - 1] == dims[ndims - 2], TENSOR_ERR_SHAPE,
 						 "last two dimensions of the tensors must be equal for eye, got %zu as last dimension and %zu as second to last dimension", dims[ndims - 1], dims[ndims - 2]);
-	struct tensor *t = tensor_zero(ndims, dims);
+	struct tensor *t = tensor_init_zero(ndims, dims);
 	if (!t) {
 		return NULL;
 	}
@@ -175,6 +175,28 @@ struct tensor *tensor_init_rand_glorot_normal(struct rand_state *rs, size_t ndim
 	double fan_sum = (double)fan_in + (double)fan_out;
 	float stddev = (float)sqrt(2.0 / fan_sum);
 	return tensor_init_rand_normal(rs, ndims, dims, 0.0f, stddev);
+}
+
+enum tensor_status tensor_fill_in_place(struct tensor *t, float value) {
+	CHECK_OR_RETURN_STATUS(t != NULL, TENSOR_ERR_ARGUMENT, "input tensor set to NULL");
+	size_t idx[MAX_DIMS] = {0};
+	for (size_t i = 0; i < t->n_elements; i++) {
+		size_t tmp = 0;
+		for (size_t j = t->ndims; j-- > 0;) {
+			tmp += t->strides[j] * idx[j];
+		}
+		*(t->data_ptr + tmp) = value;
+		idx[t->ndims - 1]++;
+		for (size_t j = t->ndims; j-- > 1;) {
+			if (t->dims[j] == idx[j]) {
+				idx[j] = 0;
+				idx[j - 1]++;
+			} else {
+				break;
+			}
+		}
+	}
+	return TENSOR_OK;
 }
 
 struct tensor *tensor_clone(const struct tensor *src) {
@@ -832,7 +854,7 @@ struct tensor *tensor_sum_along_axis(const struct tensor *src, size_t axis) {
 	memcpy(new_dims, src->dims, src->ndims * sizeof(size_t));
 	new_dims[axis] = 1;
 
-	struct tensor *t = tensor_zero(new_ndims, new_dims);
+	struct tensor *t = tensor_init_zero(new_ndims, new_dims);
 	if (t == NULL) {
 		return NULL;
 	}
