@@ -1,7 +1,6 @@
 #include "../include/lib.h"
 #include "internal.h"
 
-#include <assert.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -47,7 +46,7 @@ cleanup:
 }
 
 struct storage *storage_wrap(float *ptr, size_t n_elements, size_t total_size) {
-	CHECK_OR_RETURN_NULL(ptr != NULL, TENSOR_ERR_ARGUMENT, "block poiner is set to NULL");
+	CHECK_OR_RETURN_NULL(ptr != NULL, TENSOR_ERR_ARGUMENT, "block pointer is set to NULL");
 	CHECK_OR_RETURN_NULL(n_elements > 0, TENSOR_ERR_ARGUMENT, "number of elements set to zero");
 	CHECK_OR_RETURN_NULL(total_size > 0, TENSOR_ERR_ARGUMENT, "total size of the block must be greater than zero");
 
