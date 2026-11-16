@@ -118,7 +118,7 @@ enum tensor_status tensor_scalar_op(const struct tensor *a, struct tensor *out, 
 struct tensor *tensor_sum_along_axis(const struct tensor *a, size_t axis);
 enum tensor_status tensor_sum_along_axis_and_add_to(const struct tensor *src, size_t axis, struct tensor *dst);
 
-enum tensor_status matrix_mat_mul(const struct tensor *a, const struct tensor *b, struct tensor *out);
+enum tensor_status tensor_matmul(const struct tensor *a, const struct tensor *b, struct tensor *out);
 
 struct tensor *tensor_view(const struct tensor *src, size_t offset, const size_t ndims, const size_t *dims, const size_t *strides);
 struct tensor *tensor_reshape(const struct tensor *a, const size_t ndims, const size_t *dims);
