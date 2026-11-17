@@ -11,14 +11,16 @@ Legend: `[x]` done · `[ ]` to do · *(verify)* = changed recently, confirm with
 
 ### 0. Building Blocks
 
-**Storage**
+#### Storage
+
 - [x] `storage_init` with 32-byte aligned blocks (`align_size` fixed)
 - [x] `storage_wrap` for borrowed memory
 - [x] Reference counting: `storage_retain` / `storage_release` (NULL-safe release)
 - [x] `storage_init`: element-count overflow check *(verify the condition isn't inverted)*
 - [x] `storage_release`: internal assert that the previous count was >= 1
 
-**Error handling**
+#### Error handling
+
 - [x] `enum tensor_status` (ARGUMENT, SHAPE, LAYOUT, OVERFLOW, ALLOC, IO, NOT_IMPLEMENTED, INTERNAL)
 - [x] Thread-local last-error record, `tensor_last_error`, `tensor_clear_error`, `tensor_status_name`
 - [x] Optional error handler (silent by default) + `tensor_error_handler_print`
@@ -28,12 +30,14 @@ Legend: `[x]` done · `[ ]` to do · *(verify)* = changed recently, confirm with
 - [x] `tensor_set_error_handler(NULL)` allowed (turns printing off) - `NULL` handler in place for resetting
 - [x] `error.c` includes `internal.h`
 
-**Headers**
+#### Headers
+
 - [x] Public `include/lib.h` / private `src/internal.h` split
 - [x] `struct tensor` opaque to users, with accessors
 - [x] Accessors take `const struct tensor *` and pointer accessors return `NULL` on error
 
-**Tensor creation**
+#### Tensor creation
+
 - [x] `tensor_init`, `tensor_init_fill`, `tensor_init_zero`, `tensor_init_one`, `tensor_init_eye`
 - [x] `tensor_init_bias` (zeros, `[1, n]`)
 - [x] `tensor_init_rand_uniform`, `tensor_init_rand_normal`
@@ -44,14 +48,16 @@ Legend: `[x]` done · `[ ]` to do · *(verify)* = changed recently, confirm with
 - [ ] `tensor_copy`, `tensor_wrap`: report `calloc` failures
 - [ ] `tensor_wrap`: compute `n_elements` from dims, bounds-check custom strides, compute the contiguous flag
 
-**Shape helpers**
+#### Shape helpers
+
 - [x] `calculate_strides`, `calculate_total_elements` (zero-dim + overflow checks)
 - [x] `unroll_flat_index` (for splitting work across threads later)
 - [x] `compute_broadcast_shape`, `compute_expanded_strides` (array versions) + tensor wrappers
 - [x] Shared odometer helpers `index_advance` + `index_to_offset`, current places aren't replaced - the 9 hand-written walks; for any new case use these functions
 - [ ] Direct test: walk a `[2, 3, 4]`, indices in order, stops after 24 steps
 
-**Views**
+#### Views
+
 - [x] `tensor_view` (storage bounds check, contiguous flag computed)
 - [x] `tensor_reshape` (contiguous-only; returns a view)
 - [x] `tensor_flatten` (start dim; pads to 2 dims when needed)
@@ -61,7 +67,8 @@ Legend: `[x]` done · `[ ]` to do · *(verify)* = changed recently, confirm with
 - [x] `tensor_expand` (stride-0 broadcasting view)
 - [x] `tensor_expand`: reuse `compute_expanded_strides`
 
-**Operations**
+#### Operations
+
 - [x] Elementwise `add`, `sub`, `mul`, `div` with broadcasting + contiguous fast path
 - [x] `tensor_unary_op`, `tensor_scalar_op` (+ add/sub/mul/div scalar)
 - [x] `tensor_sum_along_axis` (keeps the axis as size 1)
@@ -72,7 +79,8 @@ Legend: `[x]` done · `[ ]` to do · *(verify)* = changed recently, confirm with
 - [ ] Remove the unused `mm_2d_kernel` - this guy stays for the time being until tiling works, and then be ported directly to gemm_2d_kernel
 - [ ] `tensor_matmul`: implement tiling 
 
-**Tests**
+#### Tests
+
 - [x] Makefile `test` target with `-Wall -Wextra -Wpedantic -fsanitize=address,undefined`
 - [x] `test_check.h` (`CHECK`, `CHECK_EQ_SIZE`, `CHECK_NEAR`, `test_report`)
 - [ ] Tests: init, fill, eye, random init (mean / std)
@@ -83,12 +91,14 @@ Legend: `[x]` done · `[ ]` to do · *(verify)* = changed recently, confirm with
 - [ ] `make test` green under sanitizers
 
 ### 1. Remaining forward ops
+
 - [ ] ReLU
 - [ ] Softmax + cross-entropy, fused, with row-max subtraction
 - [ ] Argmax per row (accuracy)
 - [ ] Tests for each
 
 ### 2. Tape (autograd)
+
 - [x] Scalar autodiff prototype **(side quest)**: nodes, tape, reverse walk, `+=` grads
 - [ ] Node: value, grad, `inputs[MAX_PARENTS_PER_NODE]` + `input_count`, op, needs_grad
 - [ ] Leaves: input batch, labels, parameters (needs_grad on parameters only)
@@ -102,23 +112,27 @@ Legend: `[x]` done · `[ ]` to do · *(verify)* = changed recently, confirm with
 - [ ] Gradient check (nudging) for every backward rule
 
 ### 3. Model + training pieces
+
 - [ ] Linear layer: owns `W [in, out]` (Kaiming) + `b [1, out]`; `forward(tape, x)` records matmul + add
 - [ ] MLP: linear(784→128) → ReLU → linear(128→10)
 - [ ] Parameter list (for zero_grad and updates)
 - [ ] SGD step: `W -= lr × grad`
 
 ### 4. Data
+
 - [ ] IDX loader: big-endian header, magic numbers, pixels / 255
 - [ ] Labels loader
 - [ ] Sanity check: print one digit as ASCII art + its label
 - [ ] Batching with `tensor_slice_dim`
 
 ### 5. Training
+
 - [ ] Overfit one batch (loss → ~0)
 - [ ] Full training loop (epochs × batches, loss printed)
 - [ ] Test accuracy ≈ 97%
 
 ### 6. Release
+
 - [ ] Builds clean with `-Wall -Wextra` (consider `-Werror`)
 - [ ] Tests clean under sanitizers
 - [ ] CI runs `make test`
@@ -130,6 +144,7 @@ Legend: `[x]` done · `[ ]` to do · *(verify)* = changed recently, confirm with
 ## Roadmap/Up Hill Battle (tentative)
 
 ### v1.1.0 — CNN + speed on CPU
+
 - [ ] Release build (`-O2 -march=native`), profiling with `perf`, GFLOPS benchmark
 - [ ] GEMM: i, k, j order -> contiguous fast path -> tiling -> SIMD (AVX2/FMA) -> OpenMP
 - [ ] Function pointers out of hot loops (op enum + switch outside the loop)
@@ -140,21 +155,25 @@ Legend: `[x]` done · `[ ]` to do · *(verify)* = changed recently, confirm with
 - [ ] Small CNN on MNIST / CIFAR-10
 
 ### v1.2.0 — Graphs
+
 - [ ] Gather / scatter-add, sparse adjacency
 - [ ] GCN on Cora
 - [ ] Edge softmax -> GAT
 
 ### v1.3.0 — Mini-GPT
+
 - [ ] Embedding, LayerNorm (two-pass / Welford), GELU
 - [ ] Attention with causal mask (batched matmul already supported)
 - [ ] Character-level tokenizer, training on a small text corpus
 
 ### v2.0.0 — CUDA backend
+
 - [ ] Device field in tensors; every CUDA kernel tested against the CPU version
 - [ ] Elementwise, reductions, matmul (naive -> tiled), softmax
 - [ ] MNIST and mini-GPT on GPU
 
 ### v3.0.0 and beyond
+
 - [ ] Emoji generator (U-Net + diffusion)
 - [ ] YOLO-like detector (BatchNorm, box losses, NMS)
 - [ ] Run an open 7B model (int8/int4 weights, tokenizer, KV cache) — inference only
