@@ -79,10 +79,10 @@ void rng_linear_block_fill_uniform_f32(struct rand_state *r, float *dst, size_t 
 void rng_linear_block_fill_normal_f32(struct rand_state *r, float *dst, size_t n, float mean, float stddev);
 void rng_shuffle_float_array(struct rand_state *r, float *arr, size_t n);
 
-size_t tensor_nelements(struct tensor *t);
-size_t tensor_ndims(struct tensor *t);
-const size_t *tensor_dims(struct tensor *t);
-const size_t *tensor_strides(struct tensor *t);
+size_t tensor_nelements(const struct tensor *t);
+size_t tensor_ndims(const struct tensor *t);
+const size_t *tensor_dims(const struct tensor *t);
+const size_t *tensor_strides(const struct tensor *t);
 struct tensor *tensor_init(const size_t ndims, const size_t *dims);
 struct tensor *tensor_init_bias(size_t n_outptus);
 struct tensor *tensor_init_fill(const size_t ndims, const size_t *dims, float value);
