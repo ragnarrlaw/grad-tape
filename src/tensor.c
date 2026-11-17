@@ -23,9 +23,9 @@ static enum tensor_status compute_expanded_tensor_strides(const struct tensor *s
 static enum tensor_status compute_broadcast_shape(const size_t a_ndims, const size_t *a_dims, const size_t b_ndims, const size_t *b_dims, size_t *out_ndims, size_t *out_dims);
 static enum tensor_status compute_expanded_strides(const size_t src_ndims, const size_t *src_dims, const size_t *src_strides, const size_t target_ndims, const size_t *target_dims, size_t *strides_out);
 
-// TODO: Odometer extraction
-static bool index_advance();
-static size_t index_to_offset();
+// odometer extraction - one computes the index other advances the index
+static size_t index_to_offset(size_t ndims, size_t *strides, size_t *idx);
+static bool index_advance(size_t ndims, size_t *dims, size_t *idx);
 
 static float op_add(float a, float b);
 static float op_sub(float a, float b);
@@ -68,22 +68,22 @@ cleanup:
 	return NULL;
 }
 
-size_t tensor_ndims(struct tensor *t) {
+size_t tensor_ndims(const struct tensor *t) {
 	CHECK_OR_RETURN_VALUE(t != NULL, TENSOR_ERR_ARGUMENT, 0, "tensor is set to NULL");
 	return t->ndims;
 }
 
-size_t tensor_nelements(struct tensor *t) {
+size_t tensor_nelements(const struct tensor *t) {
 	CHECK_OR_RETURN_VALUE(t != NULL, TENSOR_ERR_ARGUMENT, 0, "tensor is set to NULL");
 	return t->n_elements;
 }
 
-const size_t *tensor_dims(struct tensor *t) {
+const size_t *tensor_dims(const struct tensor *t) {
 	CHECK_OR_RETURN_VALUE(t != NULL, TENSOR_ERR_ARGUMENT, 0, "tensor is set to NULL");
 	return (const size_t *)t->dims;
 }
 
-const size_t *tensor_strides(struct tensor *t) {
+const size_t *tensor_strides(const struct tensor *t) {
 	CHECK_OR_RETURN_VALUE(t != NULL, TENSOR_ERR_ARGUMENT, 0, "tensor is set to NULL");
 	return (const size_t *)t->strides;
 }
@@ -185,6 +185,9 @@ struct tensor *tensor_init_rand_glorot_normal(struct rand_state *rs, size_t ndim
 
 enum tensor_status tensor_fill_in_place(struct tensor *t, float value) {
 	CHECK_OR_RETURN_STATUS(t != NULL, TENSOR_ERR_ARGUMENT, "input tensor set to NULL");
+	for (size_t j = t->ndims; j-- > 0;) {
+		CHECK_OR_RETURN_STATUS(t->strides[j] != 0, TENSOR_ERR_LAYOUT, "input tensor is an expanded view, cannot write to an expanded tensor");
+	}
 	size_t idx[MAX_DIMS] = {0};
 	for (size_t i = 0; i < t->n_elements; i++) {
 		size_t tmp = 0;
@@ -543,28 +546,12 @@ struct tensor *tensor_expand(const struct tensor *src, size_t ndims, const size_
 	CHECK_OR_RETURN_NULL(dims != NULL, TENSOR_ERR_ARGUMENT, "output tensor dimensions set to NULL");
 
 	size_t resulting_ndims = ndims;
-	size_t resulting_dims[MAX_DIMS] = {0};
 	size_t missing_ndims = ndims - src->ndims;
 	size_t resulting_strides[MAX_DIMS] = {0};
 
-	for (size_t i = resulting_ndims; i-- > 0;) {
-		if (i < missing_ndims) {
-			resulting_dims[i] = dims[i];
-			resulting_strides[i] = 0;
-		} else {
-			size_t j = i - missing_ndims;
-			if (src->dims[j] == dims[i]) {
-				resulting_dims[i] = src->dims[j];
-				resulting_strides[i] = src->strides[j];
-			} else if (src->dims[j] == 1) {
-				resulting_dims[i] = dims[i];
-				resulting_strides[i] = 0;
-			} else {
-				SET_ERROR_AND_RETURN_VALUE(TENSOR_ERR_SHAPE, NULL, "tensor cannot be expanded, conflicting dimensions");
-			}
-		}
+	if (compute_expanded_strides(src->ndims, src->dims, src->strides, ndims, dims, resulting_strides) != TENSOR_OK) {
+		return NULL;
 	}
-
 	struct tensor *t = NULL;
 
 	t = (struct tensor *)calloc(1, sizeof(struct tensor));
@@ -573,9 +560,9 @@ struct tensor *tensor_expand(const struct tensor *src, size_t ndims, const size_
 	t->data_ptr = src->data_ptr;
 	t->flags = FLAG_TENSOR_VIEW | (src->flags & ~FLAG_TENSOR_CONTIGUOUS);
 	t->ndims = resulting_ndims;
-	memcpy(t->dims, resulting_dims, sizeof(size_t) * resulting_ndims);
+	memcpy(t->dims, dims, sizeof(size_t) * resulting_ndims);
 	memcpy(t->strides, resulting_strides, sizeof(size_t) * resulting_ndims);
-	enum tensor_status s = calculate_total_elements(resulting_ndims, resulting_dims, &t->n_elements);
+	enum tensor_status s = calculate_total_elements(resulting_ndims, dims, &t->n_elements);
 	if (s != TENSOR_OK) {
 		free(t);
 		return NULL;
@@ -1052,6 +1039,25 @@ static void gemm_2d_kernel(
 	}
 }
 /* ------------------------------------------------------------------------------------------------------------------------ */
+
+static bool index_advance(size_t ndims, size_t *dims, size_t *idx) {
+	for (size_t j = ndims; j-- > 0;) {
+		idx[j]++;
+		if (idx[j] < dims[j]) {
+			return true;
+		}
+		idx[j] = 0;
+	}
+	return false;
+}
+
+static size_t index_to_offset(size_t ndims, size_t *strides, size_t *idx) {
+	size_t tmp = 0;
+	for (size_t j = ndims; j-- > 0;) {
+		tmp += strides[j] * idx[j];
+	}
+	return tmp;
+}
 
 #ifdef TENSOR_TEST
 
