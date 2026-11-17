@@ -153,6 +153,7 @@ Legend: `[x]` done · `[ ]` to do · *(verify)* = changed recently, confirm with
 - [ ] AdamW
 - [ ] Layout decided: NCHW data, conv weight layout consistent with `calculate_fans`
 - [ ] Small CNN on MNIST / CIFAR-10
+- [ ] Softmax-CE with soft targets + temperature (for distillation)
 
 ### v1.2.0 — Graphs
 
@@ -177,6 +178,47 @@ Legend: `[x]` done · `[ ]` to do · *(verify)* = changed recently, confirm with
 - [ ] Emoji generator (U-Net + diffusion)
 - [ ] YOLO-like detector (BatchNorm, box losses, NMS)
 - [ ] Run an open 7B model (int8/int4 weights, tokenizer, KV cache) — inference only
+
+---
+
+## Research track: Zoom-out distillation (heat-smoothed teacher)
+
+Idea: smooth the teacher's output landscape (Gaussian / heat-equation smoothing,
+approximated by averaging the teacher's outputs over noisy inputs) so a small
+student learns the coarse structure ("landmarks") instead of model-specific detail.
+Noise size = zoom level; zero noise = ordinary distillation.
+
+### Learn to read the field
+
+- [ ] Read Hinton, Vinyals & Dean (2015), "Distilling the Knowledge in a Neural Network", section by section, every equation worked on paper
+- [ ] Read the capacity-gap work: Mirzadeh et al. (2020, teacher assistant); Cho & Hariharan (2019, early-stopped teachers); Stanton et al. (2021, "Does Knowledge Distillation Really Work?")
+- [ ] Get the core idea of randomized smoothing (Cohen, Rosenfeld & Kolter, 2019): the classifier averaged under Gaussian noise
+- [ ] Get the core idea of scale-space theory (Witkin; Lindeberg): which features survive Gaussian smoothing
+
+### Literature review
+
+- [ ] Search for: distillation from a noise-smoothed / Gaussian-smoothed teacher; scale-space or multi-scale distillation; noise injection in distillation
+- [ ] One-paragraph plain-English summary of each related paper, and how my idea differs
+- [ ] Decide: novel, partly done (build on it), or done (learn from it)
+
+### First experiment (PyTorch first)
+
+- [ ] Teacher: MLP or small CNN on MNIST; students of several sizes
+- [ ] Smoothed teacher: average the teacher's outputs over K noisy copies of each input, noise size σ
+- [ ] Sweep σ for each student size
+- [ ] Baselines: plain distillation, Hinton's temperature, label smoothing
+- [ ] Test the hypothesis: the smaller the student, the larger its best σ
+- [ ] Write up the results, positive or negative
+
+### In Rupert (after v1.0.0)
+
+- [ ] Softmax-CE accepts soft targets (any probability distribution), plus a temperature
+- [ ] Reproduce the MNIST experiment in Rupert, fully transparent
+
+### Later
+
+- [ ] Apply zooming out to output embeddings (where does the reasoning information live?)
+- [ ] Combine with the adaptive / interactive teacher idea
 
 ---
 
