@@ -6,7 +6,7 @@
 #include <stdint.h>
 
 #define MAX_DIMS 8
-#define MAX_PARENTS_PER_NODE 4
+#define MAX_NUMBER_OF_INPUTS_PER_NODE 4
 #define TENSOR_ERROR_MESSAGE_LENGTH 1024
 
 struct rand_state;
@@ -57,15 +57,24 @@ const char *tensor_status_name(enum tensor_status status);
 
 struct tape *tape_init(size_t capacity);
 void tape_add_node(struct tape *t, struct node *n);
+void tape_reset(struct tape *t);
 void tape_free(struct tape *t);
-void tape_backward(struct tape *t);
+enum tensor_status tape_backward(struct tape *t, struct node *loss);
 
 struct node *node_init(void);
+struct node *node_init_param(struct tensor *value);
+struct node *node_init_input(struct tape *t, struct tensor *value);
 void node_free(struct node *n);
-struct node *node_op_add(struct tape *t, struct node *l, struct node *r);
-struct node *node_op_mul(struct tape *t, struct node *l, struct node *r);
+const struct tensor *node_values(const struct node *n);
+const struct tensor *node_gradients(const struct node *n);
+bool node_requires_gradients(const struct node *n);
+struct node *node_op_matmul(struct tape *t, struct node *a, struct node *b);
+struct node *node_op_add(struct tape *t, struct node *a, struct node *b);
+struct node *node_op_relu(struct tape *t, struct node *x);
+struct node *node_op_softmax_cross_entropy(struct tape *t, struct node *logits, struct node *labels);
 struct node *node_op_mse(struct tape *t, struct node *y_hat, struct node *y); // y_hat is the prediction
-struct node *node_op_leaf(struct tensor *t);
+enum tensor_status node_zero_grad(struct node *param);
+enum tensor_status node_sgd_step(struct node *param, float learning_rate);
 
 struct rand_state *rng_from_seed(uint64_t seed);
 struct rand_state *rng_from_entropy(void);
