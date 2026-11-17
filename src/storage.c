@@ -78,6 +78,7 @@ void storage_release(struct storage *s) {
 	if (!s)
 		return;
 	int prev = atomic_fetch_sub(&s->refs, 1);
+	INTERNAL_ASSERT(prev >= 1, "use-after-free detected, storage release called on already freed up memory");
 	if (prev == 1) {
 		s->dealloc_fn(s->block_ptr);
 		free(s);
