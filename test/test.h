@@ -1,6 +1,11 @@
 #ifndef TEST_H
 #define TEST_H
 
+/*
+   DO NOT USE ANY INTERNAL IMPLEMENTATIONS AND SHORT-CUTS GIVEN WHEN TESTING
+   REIMPLEMENT EVERYTHING FROM SCRATCH IF NEEDED FOR TESTING
+ */
+
 #include "internal.h"
 #include "lib.h"
 #include <math.h>
@@ -21,13 +26,15 @@ bool test_current_failed(void);
 int test_summary(void);
 
 /* ---- error-path helpers ------------------------------------------------------------ */
-
 void test_silence_errors(void); /* installs a do-nothing error handler for bad-input tests */
 void test_restore_errors(void); /* puts the print handler back */
 
 // clang-format off
-/* checks the shape first, then every value, reading through the strides (works on views).
-   Reports failures itself and returns false if anything didn't match. */
+/* 
+ * checks the shape first, then every value, reading through the strides (works on views).
+ * reports failures itself and returns false if anything didn't match.
+ * for exact matches like testing views, reshapes, and etc. set the tolerance to zero when calling.
+*/
 bool test_tensor_matches(
     const char *file, 
     const char *function, 
@@ -88,11 +95,11 @@ void tensor_run_tests(void);
 /* for small values */
 #define ASSERT_EQ_FLOAT(actual, expected, tolerance)                                                                                                                                                                                                                                                       \
 	do {                                                                                                                                                                                                                                                                                                   \
-		double actual_value_ = actual;                                                                                                                                                                                                                                                                     \
-		double expected_value_ = expected;                                                                                                                                                                                                                                                                 \
-		double tolerance_value_ = tolerance;                                                                                                                                                                                                                                                               \
+		double actual_value_ = (actual);                                                                                                                                                                                                                                                                     \
+		double expected_value_ = (expected);                                                                                                                                                                                                                                                                 \
+		double tolerance_value_ = (tolerance);                                                                                                                                                                                                                                                               \
 		if (!(fabs((actual_value_) - (expected_value_)) <= (tolerance_value_))) {                                                                                                                                                                                                                          \
-			test_fail(__FILE__, __func__, __LINE__, "floating point number comparison failed, expected: %lf +/- %lf, got: %lf", expected_value_, tolerance_value_, actual_value_);                                                                                                                         \
+			test_fail(__FILE__, __func__, __LINE__, "floating point number comparison failed, expected: %.9g +/- %.9g, got: %.9g", expected_value_, tolerance_value_, actual_value_);                                                                                                                      \
 		}                                                                                                                                                                                                                                                                                                  \
 	} while (0)
 
@@ -103,7 +110,7 @@ void tensor_run_tests(void);
 		double expected_value_ = (expected);                                                                                                                                                                                                                                                               \
 		double tolerance_value_ = (tolerance);                                                                                                                                                                                                                                                             \
 		if (!(fabs((actual_value_) - (expected_value_)) <= ((tolerance_value_) * (1 + fabs((expected_value_)))))) {                                                                                                                                                                                        \
-			test_fail(__FILE__, __func__, __LINE__, "floating point number comparison failed, expected: %lf +/- %lf, got: %lf", expected_value_, ((tolerance_value_) * (1 + fabs((expected_value_)))), actual_value_);                                                                                     \
+			test_fail(__FILE__, __func__, __LINE__, "floating point number comparison failed, expected: %.9g +/- %.9g, got: %.9g", expected_value_, ((tolerance_value_) * (1 + fabs((expected_value_)))), actual_value_);                                                                                  \
 		}                                                                                                                                                                                                                                                                                                  \
 	} while (0)
 
@@ -126,9 +133,9 @@ void tensor_run_tests(void);
 		}                                                                                                                                                                                                                                                                                                  \
 	} while (0)
 
-#define REQUIRE_TENSOR_NOT_NULL(pointer)                                                                                                                                                                                                                                                                   \
+#define REQUIRE_NOT_NULL(pointer)                                                                                                                                                                                                                                                                   \
 	do {                                                                                                                                                                                                                                                                                                   \
-		const struct tensor *pointer_value_ = (pointer);                                                                                                                                                                                                                                                   \
+		const void *pointer_value_ = (pointer);                                                                                                                                                                                                                                                            \
 		if ((pointer_value_) == (NULL)) {                                                                                                                                                                                                                                                                  \
 			test_fail(__FILE__, __func__, __LINE__, "pointer comparison failed, aborting");                                                                                                                                                                                                                \
 			return;                                                                                                                                                                                                                                                                                        \
@@ -143,14 +150,16 @@ void tensor_run_tests(void);
 		}                                                                                                                                                                                                                                                                                                  \
 	} while (0)
 
+#define REQUIRE_NO_FAILURES()                                                                                                                                                                                                                                                                              \
+	do {                                                                                                                                                                                                                                                                                                   \
+		if (test_current_failed()) {                                                                                                                                                                                                                                                                       \
+			return;                                                                                                                                                                                                                                                                                        \
+		}                                                                                                                                                                                                                                                                                                  \
+	} while (0)
+
 #define ASSERT_TENSOR(t, ndims, dims, values, tolerance)                                                                                                                                                                                                                                                   \
 	do {                                                                                                                                                                                                                                                                                                   \
-		struct tensor tensor_value_ = (t);                                                                                                                                                                                                                                                                 \
-		size_t ndims_value_ = (ndims);                                                                                                                                                                                                                                                                     \
-		size_t *dims_value_ = (dims);                                                                                                                                                                                                                                                                      \
-		float *expected_values_ = (values);                                                                                                                                                                                                                                                                \
-		float expected_tolerance_ = (tolerance);                                                                                                                                                                                                                                                           \
-		(test_tensor_matches(__FILE__, __func__, __LINE__, tensor_value_, ndims_value_, dims_value_, expected_values_, expected_tolerance_));                                                                                                                                                              \
+		(void)test_tensor_matches(__FILE__, __func__, __LINE__, (t), (ndims), (dims), (values), (tolerance));                                                                                                                                                                                              \
 	} while (0)
 
 #endif /* TEST_H */
