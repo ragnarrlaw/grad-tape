@@ -16,6 +16,7 @@ struct tensor_slice_range;
 struct tape;
 struct node;
 struct tensor_error;
+struct tensor_info;
 
 typedef float (*tensor_binary_op_fn)(float a, float b);
 typedef float (*tensor_unary_op_fn)(float a);
@@ -31,6 +32,16 @@ enum tensor_status {
 	TENSOR_ERR_IO,				/* a file couldn't be opened or read, or has the wrong format (the MNIST loader) */
 	TENSOR_ERR_NOT_IMPLEMENTED, /* a stub, so calling it fails loudly instead of doing nothing */
 	TENSOR_ERR_INTERNAL,		/* a bug inside the library (used by INTERNAL_ASSERT just before it aborts) */
+};
+
+struct tensor_info {
+	const float *data_ptr;
+	size_t n_elements;
+	size_t ndims;
+	size_t dims[MAX_DIMS];
+	size_t strides[MAX_DIMS];
+	bool is_contiguous;
+	bool is_view;
 };
 
 struct tensor_slice_range {
@@ -92,6 +103,7 @@ size_t tensor_nelements(const struct tensor *t);
 size_t tensor_ndims(const struct tensor *t);
 const size_t *tensor_dims(const struct tensor *t);
 const size_t *tensor_strides(const struct tensor *t);
+enum tensor_status tensor_get_info(const struct tensor *t, struct tensor_info *out);
 struct tensor *tensor_init(const size_t ndims, const size_t *dims);
 struct tensor *tensor_init_bias(size_t n_outptus);
 struct tensor *tensor_init_fill(const size_t ndims, const size_t *dims, float value);
