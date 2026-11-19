@@ -237,3 +237,7 @@ Noise size = zoom level; zero noise = ordinary distillation.
 - Error policy: caller misuse -> `CHECK_OR_*` (status / NULL); library bugs -> `INTERNAL_ASSERT` and report once at the lowest level, propagate unchanged
 - Checks state what must be true - explicit comparisons (`!= NULL`, `> 0`)
 - Write the test table before the function
+- **Do not use any internal code when writing test code** -> reimpelement if needed, make everything explicit
+    - For any variable name inside of a macro, it must end with an underscore to avoid naming clashes
+    - An internal variable must not start or end with an underscore
+    - Inside of macros, use parenthesis when assigning or using variables and use type checks through re-assignment to temporary variables
