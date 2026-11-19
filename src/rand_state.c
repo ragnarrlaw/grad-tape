@@ -1,4 +1,4 @@
-#include "../include/lib.h"
+#include "lib.h"
 #include <fcntl.h>
 #include <math.h>
 #include <stdlib.h>

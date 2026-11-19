@@ -1,4 +1,4 @@
-#include "../include/lib.h"
+#include "lib.h"
 #include "internal.h"
 
 struct tape *tape_init(size_t capacity) {
