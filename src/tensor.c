@@ -88,6 +88,19 @@ const size_t *tensor_strides(const struct tensor *t) {
 	return (const size_t *)t->strides;
 }
 
+enum tensor_status tensor_get_info(const struct tensor *t, struct tensor_info *out) {
+	CHECK_OR_RETURN_STATUS(t != NULL, TENSOR_ERR_ARGUMENT, "tensor is set to NULL");
+	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "tensor info output is set to NULL");
+  out->ndims = t->ndims;
+  out->n_elements = t->n_elements;
+  out->data_ptr = (const float *)t->data_ptr;
+  out->is_contiguous = t->flags & FLAG_TENSOR_CONTIGUOUS;
+  out->is_view = t->flags & FLAG_TENSOR_VIEW;
+  memcpy(out->dims, t->dims, sizeof(size_t) * t->ndims);
+  memcpy(out->strides, t->strides, sizeof(size_t) * t->ndims);
+  return TENSOR_OK;
+}
+
 struct tensor *tensor_init_bias(size_t n_outputs) {
 	CHECK_OR_RETURN_NULL(n_outputs > 0, TENSOR_ERR_ARGUMENT, "number of elements in the tensor set to zero");
 	size_t dims[2] = {1, n_outputs};
