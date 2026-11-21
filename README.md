@@ -1,4 +1,4 @@
-# STATUS
+# Hosea - CURRENT STATUS
 
 A from-scratch tensor library in C (CUDA later), built to learn deep learning end to end.
 CPU only until v1.0.0 is released properly.
@@ -45,8 +45,8 @@ Legend: `[x]` done · `[ ]` to do · *(verify)* = changed recently, confirm with
 - [x] `tensor_clone` (deep, always contiguous), `tensor_copy` (shallow), `tensor_copy_to`, `tensor_free`
 - [x] `tensor_fill_in_place`
 - [x] `tensor_fill_in_place`: refuse expanded views (zero strides) with LAYOUT - writing to expanded views either overwrites or over accumulate, hence prohibited
-- [ ] `tensor_copy`, `tensor_wrap`: report `calloc` failures
-- [ ] `tensor_wrap`: compute `n_elements` from dims, bounds-check custom strides, compute the contiguous flag
+- [x] `tensor_copy`, `tensor_wrap`: report `calloc` failures
+- [x] `tensor_wrap`: compute `n_elements` from dims, bounds-check custom strides, compute the contiguous flag
 
 #### Shape helpers
 
@@ -77,7 +77,7 @@ Legend: `[x]` done · `[ ]` to do · *(verify)* = changed recently, confirm with
 - [x] `tensor_matmul` with batch broadcasting + strided GEMM kernel (alpha, beta)
 - [x] `tensor_matmul`: check `out->ndims` equals the result ndims
 - [ ] Remove the unused `mm_2d_kernel` - this guy stays for the time being until tiling works, and then be ported directly to gemm_2d_kernel
-- [ ] `tensor_matmul`: implement tiling 
+- [ ] `tensor_matmul`: implement tiling
 
 #### Tests
 
@@ -117,6 +117,9 @@ Legend: `[x]` done · `[ ]` to do · *(verify)* = changed recently, confirm with
 - [ ] MLP: linear(784→128) → ReLU → linear(128→10)
 - [ ] Parameter list (for zero_grad and updates)
 - [ ] SGD step: `W -= lr × grad`
+- [ ] `.npy` writer + reader (golden values; NumPy/PyTorch round-trip tests)
+- [ ] safetensors writer + reader (checkpoints; loadable from PyTorch and NumPy)
+- [ ] Conversion script: Rupert ⇄ PyTorch weights (transpose Linear weights: Rupert [in, out] vs PyTorch [out, in])
 
 ### 4. Data
 
@@ -238,6 +241,6 @@ Noise size = zoom level; zero noise = ordinary distillation.
 - Checks state what must be true - explicit comparisons (`!= NULL`, `> 0`)
 - Write the test table before the function
 - **Do not use any internal code when writing test code** -> reimpelement if needed, make everything explicit
-    - For any variable name inside of a macro, it must end with an underscore to avoid naming clashes
-    - An internal variable must not start or end with an underscore
-    - Inside of macros, use parenthesis when assigning or using variables and use type checks through re-assignment to temporary variables
+  - For any variable name inside of a macro, it must end with an underscore to avoid naming clashes
+  - An internal variable must not start or end with an underscore
+  - Inside of macros, use parenthesis when assigning or using variables and use type checks through re-assignment to temporary variables
