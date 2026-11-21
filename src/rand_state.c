@@ -5,6 +5,9 @@
 #include <time.h>
 #include <unistd.h>
 
+// -std=c11 hides the M_PI which isn't part of the standard
+#define RUPERT_PI 3.14159265358979323846
+
 struct rand_state {
 	uint64_t state;
 };
@@ -99,7 +102,7 @@ void rng_normal_f32(struct rand_state *r, float mean, float stddev, float *out_1
 	double u1 = ((double)a + 1.0) / 4294967296.0; // max 2^32
 	double u2 = ((double)b + 1.0) / 4294967296.0; // max 2^32
 	double rads = sqrt(-2.0 * log(u1));
-	double theta = 2.0 * M_PI * u2;
+	double theta = 2.0 * RUPERT_PI * u2;
 	double z1 = rads * cos(theta);
 	double z2 = rads * sin(theta);
 	*out_1 = mean + stddev * (float)z1;
