@@ -54,7 +54,7 @@ Legend: `[x]` done · `[ ]` to do · *(verify)* = changed recently, confirm with
 - [x] `unroll_flat_index` (for splitting work across threads later)
 - [x] `compute_broadcast_shape`, `compute_expanded_strides` (array versions) + tensor wrappers
 - [x] Shared odometer helpers `index_advance` + `index_to_offset`, current places aren't replaced - the 9 hand-written walks; for any new case use these functions
-- [ ] Direct test: walk a `[2, 3, 4]`, indices in order, stops after 24 steps
+- [x] Direct test: walk a `[2, 3, 4]` — all 24 cells in row-major order (23 advances return true, the 24th returns false and wraps to [0, 0, 0])
 
 #### Views
 
@@ -244,3 +244,6 @@ Noise size = zoom level; zero noise = ordinary distillation.
   - For any variable name inside of a macro, it must end with an underscore to avoid naming clashes
   - An internal variable must not start or end with an underscore
   - Inside of macros, use parenthesis when assigning or using variables and use type checks through re-assignment to temporary variables
+
+## Test status
+![tests](https://github.com/ragnarrlaw/grad-tape/actions/workflows/tests.yml/badge.svg)
