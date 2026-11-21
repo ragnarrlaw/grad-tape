@@ -1,0 +1,41 @@
+CC     := cc
+CFLAGS := -std=c11 -Wall -Wextra -Wpedantic -Iinclude -Isrc
+DEBUG  := -g -O0 -fsanitize=address,undefined -fno-omit-frame-pointer
+LDLIBS := -lm
+BUILD  := build
+
+# if you make a new file add it to this as well
+SOURCES := src/error.c \
+           src/storage.c \
+           src/tensor.c \
+           src/tape.c \
+           src/rand_state.c
+
+# never edit these two lines
+OBJECTS      := $(SOURCES:src/%.c=$(BUILD)/%.o)
+TEST_OBJECTS := $(SOURCES:src/%.c=$(BUILD)/test/%.o)
+
+# build the library - name is hosea
+$(BUILD)/libhosea.a: $(OBJECTS)
+	ar rcs $@ $^
+
+$(BUILD)/%.o: src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -O2 -MMD -MP -c $< -o $@
+
+# build the tests, sanitizers on, in-file tests turned on
+$(BUILD)/test/%.o: src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(DEBUG) -DTENSOR_CORE_TEST -Itest -MMD -MP -c $< -o $@
+
+$(BUILD)/run_tests: $(TEST_OBJECTS) test/test.c test/main.c
+	$(CC) $(CFLAGS) $(DEBUG) -DTENSOR_CORE_TEST -Itest $^ -o $@ $(LDLIBS)
+
+test: $(BUILD)/run_tests
+	./$(BUILD)/run_tests
+
+clean:
+	rm -rf $(BUILD)
+
+.PHONY: test clean
+-include $(OBJECTS:.o=.d) $(TEST_OBJECTS:.o=.d)
