@@ -133,7 +133,7 @@ void test_tensor_error_status_name(void) {
 	ASSERT_EQ_STRING(tensor_status_name(100), "UNKNOWN");
 }
 
-/* ERR-05 */
+// error_test_run
 void error_run_tests(void) {
 	RUN_TEST(test_tensor_error_report);
 	RUN_TEST(test_tensor_clear_error);
