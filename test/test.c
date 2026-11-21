@@ -79,7 +79,7 @@ bool test_tensor_matches(
 ) {
 	// clang-format on
 	if (t == NULL) {
-		fprintf(stderr, "tensor to test is set to NULL\n");
+		test_fail(file, function, line, "tensor to test is NULL");
 		return false;
 	}
 	if (t->ndims != expected_ndims) {
