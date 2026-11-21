@@ -1,5 +1,9 @@
 # Hosea - CURRENT STATUS
 
+## Test status
+
+![tests](https://github.com/ragnarrlaw/grad-tape/actions/workflows/tests.yml/badge.svg)
+
 A from-scratch tensor library in C (CUDA later), built to learn deep learning end to end.
 CPU only until v1.0.0 is released properly.
 
@@ -244,6 +248,3 @@ Noise size = zoom level; zero noise = ordinary distillation.
   - For any variable name inside of a macro, it must end with an underscore to avoid naming clashes
   - An internal variable must not start or end with an underscore
   - Inside of macros, use parenthesis when assigning or using variables and use type checks through re-assignment to temporary variables
-
-## Test status
-![tests](https://github.com/ragnarrlaw/grad-tape/actions/workflows/tests.yml/badge.svg)
