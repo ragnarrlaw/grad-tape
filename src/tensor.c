@@ -1,5 +1,5 @@
-#include "lib.h"
 #include "internal.h"
+#include "lib.h"
 #include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -13,7 +13,7 @@
 #define FLAG_TENSOR_VIEW (1u << 1)		 // (0000 0010)
 
 static enum tensor_status calculate_strides(const size_t ndims, const size_t *dims, size_t *strides_out);
-static enum tensor_status calculate_fans(size_t ndims, const size_t *dims, size_t *fan_in, size_t *fan_out);
+static enum tensor_status calculate_fans(const size_t ndims, const size_t *dims, size_t *fan_in, size_t *fan_out);
 static enum tensor_status calculate_total_elements(const size_t ndims, const size_t *dims, size_t *n_elements);
 // need this guy for multi-thread cases, when giving blocks of starting points to threads as starting points.
 static void unroll_flat_index(const size_t index, const size_t ndims, const size_t *dims, size_t *out_index);
@@ -22,10 +22,11 @@ static void gemm_2d_kernel(size_t m, size_t n, size_t k, const float *a, size_t 
 static enum tensor_status compute_expanded_tensor_strides(const struct tensor *src, const size_t ndims, const size_t *dims, size_t *strides_out);
 static enum tensor_status compute_broadcast_shape(const size_t a_ndims, const size_t *a_dims, const size_t b_ndims, const size_t *b_dims, size_t *out_ndims, size_t *out_dims);
 static enum tensor_status compute_expanded_strides(const size_t src_ndims, const size_t *src_dims, const size_t *src_strides, const size_t target_ndims, const size_t *target_dims, size_t *strides_out);
+static bool is_tensor_contiguous(const size_t ndims, const size_t *dims, const size_t *strides);
 
 // odometer extraction - one computes the index other advances the index
-static size_t index_to_offset(size_t ndims, size_t *strides, size_t *idx);
-static bool index_advance(size_t ndims, size_t *dims, size_t *idx);
+static size_t index_to_offset(const size_t ndims, const size_t *strides, const size_t *idx);
+static bool index_advance(const size_t ndims, const size_t *dims, size_t *idx);
 
 static float op_add(float a, float b);
 static float op_sub(float a, float b);
@@ -91,14 +92,14 @@ const size_t *tensor_strides(const struct tensor *t) {
 enum tensor_status tensor_get_info(const struct tensor *t, struct tensor_info *out) {
 	CHECK_OR_RETURN_STATUS(t != NULL, TENSOR_ERR_ARGUMENT, "tensor is set to NULL");
 	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "tensor info output is set to NULL");
-  out->ndims = t->ndims;
-  out->n_elements = t->n_elements;
-  out->data_ptr = (const float *)t->data_ptr;
-  out->is_contiguous = t->flags & FLAG_TENSOR_CONTIGUOUS;
-  out->is_view = t->flags & FLAG_TENSOR_VIEW;
-  memcpy(out->dims, t->dims, sizeof(size_t) * t->ndims);
-  memcpy(out->strides, t->strides, sizeof(size_t) * t->ndims);
-  return TENSOR_OK;
+	out->ndims = t->ndims;
+	out->n_elements = t->n_elements;
+	out->data_ptr = (const float *)t->data_ptr;
+	out->is_contiguous = t->flags & FLAG_TENSOR_CONTIGUOUS;
+	out->is_view = t->flags & FLAG_TENSOR_VIEW;
+	memcpy(out->dims, t->dims, sizeof(size_t) * t->ndims);
+	memcpy(out->strides, t->strides, sizeof(size_t) * t->ndims);
+	return TENSOR_OK;
 }
 
 struct tensor *tensor_init_bias(size_t n_outputs) {
@@ -255,9 +256,7 @@ struct tensor *tensor_clone(const struct tensor *src) {
 struct tensor *tensor_copy(const struct tensor *src) {
 	CHECK_OR_RETURN_NULL(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor required");
 	struct tensor *t = (struct tensor *)calloc(1, sizeof(struct tensor));
-	if (!t) {
-		return NULL;
-	}
+	CHECK_OR_RETURN_NULL(t != NULL, TENSOR_ERR_ALLOC, "cannot copy the tensor, new tensor allocation failed, cannot allocate %zu bytes", sizeof(struct tensor));
 	struct storage *s = storage_retain(src->st);
 	memcpy(t, src, sizeof(struct tensor));
 	t->st = s;
@@ -303,28 +302,37 @@ struct tensor *tensor_wrap(float *block, size_t n_elements, size_t size, size_t 
 	CHECK_OR_RETURN_NULL(size > 0, TENSOR_ERR_ARGUMENT, "size of the memory block must be greater than zero");
 	CHECK_OR_RETURN_NULL(ndims >= 2 && ndims <= MAX_DIMS, TENSOR_ERR_ARGUMENT, "number of dimensions cannot be less than 2 greater than 8");
 	CHECK_OR_RETURN_NULL(dims != NULL, TENSOR_ERR_ARGUMENT, "dimensions array set to NULL");
-	struct storage *s = storage_wrap(block, n_elements, size);
+
+	struct storage *s = NULL;
+	struct tensor *t = NULL;
+
+	s = storage_wrap(block, n_elements, size);
 	if (!s) {
-		return NULL;
+		goto cleanup;
 	}
 
-	struct tensor *t = (struct tensor *)calloc(1, sizeof(struct tensor));
-	if (!t) {
-		storage_release(s);
-		return NULL;
-	}
+	t = (struct tensor *)calloc(1, sizeof(struct tensor));
+	CHECK_OR_GOTO(t != NULL, cleanup, TENSOR_ERR_ALLOC, "cannot wrap the tensor, new tensor allocation failed, cannot allocate %zu bytes", sizeof(struct tensor));
 	t->st = s;
-	t->n_elements = n_elements;
+	if (calculate_total_elements(ndims, dims, &t->n_elements) != TENSOR_OK) {
+		goto cleanup;
+	}
 	t->ndims = ndims;
 	t->data_ptr = s->block_ptr;
 	memcpy(t->dims, dims, sizeof(size_t) * ndims);
 	if (!strides) {
 		calculate_strides(ndims, dims, t->strides);
-		t->flags = FLAG_TENSOR_CONTIGUOUS;
 	} else {
 		memcpy(t->strides, strides, sizeof(size_t) * ndims);
 	}
+	bool is_contiguous = is_tensor_contiguous(t->ndims, t->dims, t->strides);
+	t->flags = FLAG_TENSOR_VIEW | (is_contiguous ? FLAG_TENSOR_CONTIGUOUS : 0);
 	return t;
+
+cleanup:
+	storage_release(s);
+	tensor_free(t);
+	return NULL;
 }
 
 void tensor_free(struct tensor *t) {
@@ -379,7 +387,7 @@ static void unroll_flat_index(const size_t index, const size_t ndims, const size
 }
 
 /* use only to initialize weights not bias */
-static enum tensor_status calculate_fans(size_t ndims, const size_t *dims, size_t *fan_in, size_t *fan_out) {
+static enum tensor_status calculate_fans(const size_t ndims, const size_t *dims, size_t *fan_in, size_t *fan_out) {
 	CHECK_OR_RETURN_STATUS(dims != NULL, TENSOR_ERR_ARGUMENT, "dimensions set to NULL");
 	CHECK_OR_RETURN_STATUS(ndims >= 2, TENSOR_ERR_ARGUMENT, "need at least 2 dims, (1-D tensors are usually biases, which start at zero)");
 	INTERNAL_ASSERT(fan_in != NULL, "fan_in output set to NULL");
@@ -559,7 +567,6 @@ struct tensor *tensor_expand(const struct tensor *src, size_t ndims, const size_
 	CHECK_OR_RETURN_NULL(dims != NULL, TENSOR_ERR_ARGUMENT, "output tensor dimensions set to NULL");
 
 	size_t resulting_ndims = ndims;
-	size_t missing_ndims = ndims - src->ndims;
 	size_t resulting_strides[MAX_DIMS] = {0};
 
 	if (compute_expanded_strides(src->ndims, src->dims, src->strides, ndims, dims, resulting_strides) != TENSOR_OK) {
@@ -706,13 +713,7 @@ struct tensor *tensor_view(const struct tensor *src, size_t offset, const size_t
 		return NULL;
 	}
 
-	bool is_contiguous = true && strides[ndims - 1] == 1;
-	for (size_t i = ndims; i-- > 1;) {
-		if (strides[i - 1] != dims[i] * strides[i]) {
-			is_contiguous = false;
-			break;
-		}
-	}
+	bool is_contiguous = is_tensor_contiguous(ndims, dims, strides);
 
 	struct tensor *t = calloc(1, sizeof(struct tensor));
 	CHECK_OR_RETURN_NULL(t != NULL, TENSOR_ERR_ALLOC, "memory allocation error, a new tensor cannot be allocated");
@@ -1053,7 +1054,7 @@ static void gemm_2d_kernel(
 }
 /* ------------------------------------------------------------------------------------------------------------------------ */
 
-static bool index_advance(size_t ndims, size_t *dims, size_t *idx) {
+static bool index_advance(const size_t ndims, const size_t *dims, size_t *idx) {
 	for (size_t j = ndims; j-- > 0;) {
 		idx[j]++;
 		if (idx[j] < dims[j]) {
@@ -1064,7 +1065,7 @@ static bool index_advance(size_t ndims, size_t *dims, size_t *idx) {
 	return false;
 }
 
-static size_t index_to_offset(size_t ndims, size_t *strides, size_t *idx) {
+static size_t index_to_offset(const size_t ndims, const size_t *strides, const size_t *idx) {
 	size_t tmp = 0;
 	for (size_t j = ndims; j-- > 0;) {
 		tmp += strides[j] * idx[j];
@@ -1072,8 +1073,342 @@ static size_t index_to_offset(size_t ndims, size_t *strides, size_t *idx) {
 	return tmp;
 }
 
-#ifdef TENSOR_TEST
+static bool is_tensor_contiguous(const size_t ndims, const size_t *dims, const size_t *strides) {
+	bool is_contiguous = true && strides[ndims - 1] == 1;
+	for (size_t i = ndims; i-- > 1;) {
+		if (strides[i - 1] != dims[i] * strides[i]) {
+			is_contiguous = false;
+			break;
+		}
+	}
+	return is_contiguous;
+}
 
-#include "../test/test.h"
+#ifdef TENSOR_CORE_TEST
 
-#endif /* ifdef TENSOR_TEST */
+#include "test.h"
+
+/* HLP-01, HLP-02, HLP-03 */
+static void test_calculate_strides(void) {
+	size_t strides[MAX_DIMS] = {0};
+
+	const size_t dims_3d[] = {2, 3, 4};
+	const size_t expected_3d[] = {12, 4, 1};
+	ASSERT_STATUS(calculate_strides(3, dims_3d, strides), TENSOR_OK);
+	ASSERT_EQ_SIZE_T_ARRAY(strides, expected_3d, 3);
+
+	const size_t dims_4d[] = {3, 3, 3, 3};
+	const size_t expected_4d[] = {27, 9, 3, 1};
+	ASSERT_STATUS(calculate_strides(4, dims_4d, strides), TENSOR_OK);
+	ASSERT_EQ_SIZE_T_ARRAY(strides, expected_4d, 4);
+
+	const size_t dims_column[] = {5, 1};
+	const size_t expected_column[] = {1, 1};
+	ASSERT_STATUS(calculate_strides(2, dims_column, strides), TENSOR_OK);
+	ASSERT_EQ_SIZE_T_ARRAY(strides, expected_column, 2);
+}
+
+/* HLP-04 */
+static void test_calculate_total_elements(void) {
+	const size_t dims[] = {2, 3, 4};
+	size_t total = 0;
+	ASSERT_STATUS(calculate_total_elements(3, dims, &total), TENSOR_OK);
+	ASSERT_EQ_SIZE_T(total, 24);
+}
+
+/* HLP-05, HLP-06 */
+static void test_calculate_total_elements_errors(void) {
+	const size_t zero_dims[] = {2, 0};
+	const size_t huge_dims[] = {SIZE_MAX, 2};
+	size_t total = 0;
+	test_silence_errors();
+
+	tensor_clear_error();
+	ASSERT_STATUS(calculate_total_elements(2, zero_dims, &total), TENSOR_ERR_ARGUMENT);
+
+	tensor_clear_error();
+	ASSERT_STATUS(calculate_total_elements(2, huge_dims, &total), TENSOR_ERR_OVERFLOW);
+
+	test_restore_errors();
+
+	const size_t any_dims[] = {2, 3, 4, 5, 6, 7, 8, 9, 10};
+	tensor_clear_error();
+	ASSERT_STATUS(calculate_total_elements(1, any_dims, &total), TENSOR_ERR_ARGUMENT);
+	tensor_clear_error();
+	ASSERT_STATUS(calculate_total_elements(9, any_dims, &total), TENSOR_ERR_ARGUMENT);
+}
+
+/* HLP-07 */
+static void test_unroll_flat_index(void) {
+	const size_t dims[] = {20, 3, 3};
+	size_t index[MAX_DIMS] = {0};
+
+	const size_t expected_first[] = {0, 0, 0};
+	unroll_flat_index(0, 3, dims, index);
+	ASSERT_EQ_SIZE_T_ARRAY(index, expected_first, 3);
+
+	const size_t expected_99[] = {11, 0, 0}; /* 99 = 11*9 + 0 */
+	unroll_flat_index(99, 3, dims, index);
+	ASSERT_EQ_SIZE_T_ARRAY(index, expected_99, 3);
+
+	const size_t expected_100[] = {11, 0, 1}; /* the last dim ticks first */
+	unroll_flat_index(100, 3, dims, index);
+	ASSERT_EQ_SIZE_T_ARRAY(index, expected_100, 3);
+
+	const size_t expected_last[] = {19, 2, 2};
+	unroll_flat_index(179, 3, dims, index);
+	ASSERT_EQ_SIZE_T_ARRAY(index, expected_last, 3);
+}
+
+/* HLP-08, HLP-09 */
+static void test_calculate_fans(void) {
+	size_t fan_in = 0;
+	size_t fan_out = 0;
+
+	const size_t linear_weight[] = {784, 128};
+	ASSERT_STATUS(calculate_fans(2, linear_weight, &fan_in, &fan_out), TENSOR_OK);
+	ASSERT_EQ_SIZE_T(fan_in, 784);
+	ASSERT_EQ_SIZE_T(fan_out, 128);
+
+	const size_t conv_weight[] = {3, 16, 3, 3}; /* receptive field 3*3 = 9 */
+	ASSERT_STATUS(calculate_fans(4, conv_weight, &fan_in, &fan_out), TENSOR_OK);
+	ASSERT_EQ_SIZE_T(fan_in, 27);
+	ASSERT_EQ_SIZE_T(fan_out, 144);
+}
+
+/* HLP-10 */
+static void test_calculate_fans_rejects_zero_dim(void) {
+	const size_t dims[] = {784, 0};
+	size_t fan_in = 0;
+	size_t fan_out = 0;
+	tensor_clear_error();
+	test_silence_errors();
+	ASSERT_STATUS(calculate_fans(2, dims, &fan_in, &fan_out), TENSOR_ERR_ARGUMENT);
+	test_restore_errors();
+}
+
+/* HLP-11 .. HLP-14 */
+static void test_compute_broadcast_shape(void) {
+	size_t out_ndims = 0;
+	size_t out_dims[MAX_DIMS] = {0};
+
+	const size_t row_a[] = {2, 3};
+	const size_t row_b[] = {1, 3};
+	const size_t row_expected[] = {2, 3};
+	ASSERT_STATUS(compute_broadcast_shape(2, row_a, 2, row_b, &out_ndims, out_dims), TENSOR_OK);
+	ASSERT_EQ_SIZE_T(out_ndims, 2);
+	ASSERT_EQ_SIZE_T_ARRAY(out_dims, row_expected, 2);
+
+	const size_t both_a[] = {2, 1};
+	const size_t both_b[] = {1, 4};
+	const size_t both_expected[] = {2, 4};
+	ASSERT_STATUS(compute_broadcast_shape(2, both_a, 2, both_b, &out_ndims, out_dims), TENSOR_OK);
+	ASSERT_EQ_SIZE_T(out_ndims, 2);
+	ASSERT_EQ_SIZE_T_ARRAY(out_dims, both_expected, 2);
+
+	const size_t larger_a[] = {5, 1, 1};
+	const size_t larger_b[] = {2, 3};
+	const size_t larger_expected[] = {5, 2, 3};
+	ASSERT_STATUS(compute_broadcast_shape(3, larger_a, 2, larger_b, &out_ndims, out_dims), TENSOR_OK);
+	ASSERT_EQ_SIZE_T(out_ndims, 3);
+	ASSERT_EQ_SIZE_T_ARRAY(out_dims, larger_expected, 3);
+
+	const size_t missing_a[] = {2, 3};
+	const size_t missing_b[] = {4, 2, 3};
+	const size_t missing_expected[] = {4, 2, 3};
+	ASSERT_STATUS(compute_broadcast_shape(2, missing_a, 3, missing_b, &out_ndims, out_dims), TENSOR_OK);
+	ASSERT_EQ_SIZE_T(out_ndims, 3);
+	ASSERT_EQ_SIZE_T_ARRAY(out_dims, missing_expected, 3);
+}
+
+/* HLP-14b: matmul's 2-D case broadcasts zero batch dims */
+static void test_compute_broadcast_shape_zero_dims(void) {
+	size_t out_ndims = 99;
+	size_t out_dims[MAX_DIMS] = {0};
+	const size_t batch_a[] = {4};
+	const size_t no_batch[] = {0}; /* not read when ndims is 0, but must not be NULL */
+
+	ASSERT_STATUS(compute_broadcast_shape(0, no_batch, 0, no_batch, &out_ndims, out_dims), TENSOR_OK);
+	ASSERT_EQ_SIZE_T(out_ndims, 0);
+
+	const size_t expected[] = {4};
+	ASSERT_STATUS(compute_broadcast_shape(1, batch_a, 0, no_batch, &out_ndims, out_dims), TENSOR_OK);
+	ASSERT_EQ_SIZE_T(out_ndims, 1);
+	ASSERT_EQ_SIZE_T_ARRAY(out_dims, expected, 1);
+}
+
+/* HLP-15 */
+static void test_compute_broadcast_shape_conflict(void) {
+	const size_t a[] = {2, 3};
+	const size_t b[] = {2, 2};
+	size_t out_ndims = 0;
+	size_t out_dims[MAX_DIMS] = {0};
+	tensor_clear_error();
+	test_silence_errors();
+	ASSERT_STATUS(compute_broadcast_shape(2, a, 2, b, &out_ndims, out_dims), TENSOR_ERR_SHAPE);
+	test_restore_errors();
+}
+
+/* HLP-16, HLP-17 */
+static void test_compute_expanded_strides(void) {
+	size_t strides[MAX_DIMS] = {0};
+
+	const size_t row_dims[] = {1, 3};
+	const size_t row_strides[] = {3, 1};
+	const size_t row_target[] = {4, 1, 3};
+	const size_t row_expected[] = {0, 3, 1}; /* new leading dim gets stride 0 */
+	ASSERT_STATUS(compute_expanded_strides(2, row_dims, row_strides, 3, row_target, strides), TENSOR_OK);
+	ASSERT_EQ_SIZE_T_ARRAY(strides, row_expected, 3);
+
+	const size_t column_dims[] = {2, 1};
+	const size_t column_strides[] = {1, 1};
+	const size_t column_target[] = {2, 3};
+	const size_t column_expected[] = {1, 0}; /* the stretched dim gets stride 0 */
+	ASSERT_STATUS(compute_expanded_strides(2, column_dims, column_strides, 2, column_target, strides), TENSOR_OK);
+	ASSERT_EQ_SIZE_T_ARRAY(strides, column_expected, 2);
+}
+
+/* HLP-16b: the tensor version of the same helper */
+static void test_compute_expanded_tensor_strides(void) {
+	const size_t dims[] = {1, 3};
+	const size_t target[] = {4, 1, 3};
+	const size_t expected[] = {0, 3, 1};
+	size_t strides[MAX_DIMS] = {0};
+
+	struct tensor *t = tensor_init(2, dims);
+	REQUIRE_NOT_NULL(t);
+	ASSERT_STATUS(compute_expanded_tensor_strides(t, 3, target, strides), TENSOR_OK);
+	ASSERT_EQ_SIZE_T_ARRAY(strides, expected, 3);
+	tensor_free(t);
+}
+
+/* HLP-18 */
+static void test_compute_expanded_strides_conflict(void) {
+	const size_t dims[] = {2, 3};
+	const size_t src_strides[] = {3, 1};
+	const size_t target[] = {2, 2};
+	size_t strides[MAX_DIMS] = {0};
+	tensor_clear_error();
+	test_silence_errors();
+	ASSERT_STATUS(compute_expanded_strides(2, dims, src_strides, 2, target, strides), TENSOR_ERR_SHAPE);
+	test_restore_errors();
+}
+
+/* HLP-19 */
+static void test_index_advance(void) {
+	const size_t dims[] = {2, 3, 4};
+	size_t idx[MAX_DIMS] = {0};
+	const size_t expected_after_1[] = {0, 0, 1};
+	const size_t expected_after_4[] = {0, 1, 0};  /* the last dim rolled over */
+	const size_t expected_after_12[] = {1, 0, 0}; /* two dims rolled over */
+	const size_t expected_after_23[] = {1, 2, 3}; /* the very last index */
+	const size_t expected_wrapped[] = {0, 0, 0};
+	size_t advances = 0;
+
+	while (index_advance(3, dims, idx)) {
+		advances++;
+		if (advances == 1) {
+			ASSERT_EQ_SIZE_T_ARRAY(idx, expected_after_1, 3);
+		} else if (advances == 4) {
+			ASSERT_EQ_SIZE_T_ARRAY(idx, expected_after_4, 3);
+		} else if (advances == 12) {
+			ASSERT_EQ_SIZE_T_ARRAY(idx, expected_after_12, 3);
+		} else if (advances == 23) {
+			ASSERT_EQ_SIZE_T_ARRAY(idx, expected_after_23, 3);
+		}
+	}
+	ASSERT_EQ_SIZE_T(advances, 23); /* 24 cells = the start + 23 advances */
+	ASSERT_EQ_SIZE_T_ARRAY(idx, expected_wrapped, 3);
+}
+
+/* HLP-20 */
+static void test_index_to_offset(void) {
+	const size_t strides[] = {12, 4, 1};
+	const size_t idx[] = {1, 2, 3};
+	ASSERT_EQ_SIZE_T(index_to_offset(3, strides, idx), 23); /* 12 + 8 + 3 */
+
+	const size_t expanded_strides[] = {0, 3, 1}; /* the stride-0 dim adds nothing */
+	const size_t expanded_idx[] = {3, 0, 2};
+	ASSERT_EQ_SIZE_T(index_to_offset(3, expanded_strides, expanded_idx), 2);
+}
+
+/* HLP-21 */
+static void test_is_tensor_contiguous(void) {
+	const size_t dims[] = {2, 3};
+	const size_t normal_strides[] = {3, 1};
+	ASSERT_TRUE(is_tensor_contiguous(2, dims, normal_strides));
+
+	const size_t transposed_dims[] = {3, 2};
+	const size_t transposed_strides[] = {1, 3};
+	ASSERT_FALSE(is_tensor_contiguous(2, transposed_dims, transposed_strides));
+
+	const size_t expanded_dims[] = {4, 1, 3};
+	const size_t expanded_strides[] = {0, 3, 1};
+	ASSERT_FALSE(is_tensor_contiguous(3, expanded_dims, expanded_strides));
+
+	const size_t stepped_dims[] = {2, 2};
+	const size_t stepped_strides[] = {8, 2}; /* every other column */
+	ASSERT_FALSE(is_tensor_contiguous(2, stepped_dims, stepped_strides));
+}
+
+/* MM-K1 .. MM-K4: the kernel on its own, before tensor_matmul */
+static void test_gemm_2d_kernel(void) {
+	const float a[] = {1, 2, 3, 4, 5, 6};	 /* [2, 3] */
+	const float b[] = {7, 8, 9, 10, 11, 12}; /* [3, 2] */
+	float out[4] = {0};
+
+	/* plain product: alpha 1, beta 0 */
+	gemm_2d_kernel(2, 3, 2, a, 3, 1, b, 2, 1, out, 2, 1, 1.0f, 0.0f);
+	const float expected[] = {58, 64, 139, 154};
+	for (size_t i = 0; i < 4; i++) {
+		ASSERT_EQ_FLOAT(out[i], expected[i], 0.0);
+	}
+
+	/* beta 1 adds to what's there (how grads accumulate) */
+	for (size_t i = 0; i < 4; i++) {
+		out[i] = 1.0f;
+	}
+	gemm_2d_kernel(2, 3, 2, a, 3, 1, b, 2, 1, out, 2, 1, 1.0f, 1.0f);
+	const float expected_accumulated[] = {59, 65, 140, 155};
+	for (size_t i = 0; i < 4; i++) {
+		ASSERT_EQ_FLOAT(out[i], expected_accumulated[i], 0.0);
+	}
+
+	/* alpha 2 scales the product; beta 0 must ignore the garbage already there */
+	for (size_t i = 0; i < 4; i++) {
+		out[i] = 12345.0f;
+	}
+	gemm_2d_kernel(2, 3, 2, a, 3, 1, b, 2, 1, out, 2, 1, 2.0f, 0.0f);
+	const float expected_doubled[] = {116, 128, 278, 308};
+	for (size_t i = 0; i < 4; i++) {
+		ASSERT_EQ_FLOAT(out[i], expected_doubled[i], 0.0);
+	}
+
+	/* a stored transposed: same matrix, read through swapped strides */
+	const float a_transposed[] = {1, 4, 2, 5, 3, 6}; /* [3, 2] in memory */
+	gemm_2d_kernel(2, 3, 2, a_transposed, 1, 2, b, 2, 1, out, 2, 1, 1.0f, 0.0f);
+	for (size_t i = 0; i < 4; i++) {
+		ASSERT_EQ_FLOAT(out[i], expected[i], 0.0);
+	}
+}
+
+void tensor_run_tests(void) {
+	RUN_TEST(test_calculate_strides);
+	RUN_TEST(test_calculate_total_elements);
+	RUN_TEST(test_calculate_total_elements_errors);
+	RUN_TEST(test_unroll_flat_index);
+	RUN_TEST(test_calculate_fans);
+	RUN_TEST(test_calculate_fans_rejects_zero_dim);
+	RUN_TEST(test_compute_broadcast_shape);
+	RUN_TEST(test_compute_broadcast_shape_conflict);
+	RUN_TEST(test_compute_expanded_strides);
+	RUN_TEST(test_compute_expanded_strides_conflict);
+	RUN_TEST(test_compute_broadcast_shape_zero_dims);
+	RUN_TEST(test_compute_expanded_tensor_strides);
+	RUN_TEST(test_index_advance);
+	RUN_TEST(test_index_to_offset);
+	RUN_TEST(test_is_tensor_contiguous);
+	RUN_TEST(test_gemm_2d_kernel);
+}
+
+#endif /* TENSOR_CORE_TEST */
