@@ -78,10 +78,10 @@ bool test_tensor_matches(
     float tolerance
 ) {
 	// clang-format on
-  if (t == NULL) {
-    fprintf(stderr, "tensor to test is set to NULL\n");
-    return false;
-  }
+	if (t == NULL) {
+		fprintf(stderr, "tensor to test is set to NULL\n");
+		return false;
+	}
 	if (t->ndims != expected_ndims) {
 		test_fail(file, function, line, "assertion failed, tensor number of dimensions mismatch, expected ndims %zu, got %zu", expected_ndims, t->ndims);
 		return false;
@@ -95,20 +95,20 @@ bool test_tensor_matches(
 
 	size_t idx[MAX_DIMS] = {0};
 	size_t idx_flat = 0;
-  bool all_match = true;
-  size_t max_mismatch_times = 5;
+	bool all_match = true;
+	size_t max_mismatch_times = 5;
 	for (size_t i = 0; i < t->n_elements; i++) {
-    if (max_mismatch_times == 0) {
-      break;
-    } 
+		if (max_mismatch_times == 0) {
+			break;
+		}
 		size_t tmp = 0;
 		for (size_t j = t->ndims; j-- > 0;) {
 			tmp += idx[j] * t->strides[j];
 		}
 		if (!(fabs((t->data_ptr[tmp]) - (expected_values[idx_flat])) <= ((tolerance) * (1 + fabs((expected_values[idx_flat])))))) {
 			test_fail(file, function, line, "tensor assert failed, floating point number comparison failed, expected: %.9g +/- %.9g, got: %.9g", expected_values[idx_flat], ((tolerance) * (1 + fabs((expected_values[idx_flat])))), t->data_ptr[tmp]);
-      all_match = false;
-      max_mismatch_times--;
+			all_match = false;
+			max_mismatch_times--;
 		}
 		for (size_t j = t->ndims; j-- > 0;) {
 			idx[j]++;
@@ -118,9 +118,20 @@ bool test_tensor_matches(
 				break;
 			}
 		}
-    idx_flat++;
+		idx_flat++;
 	}
 	return all_match;
 }
 
 static void do_nothing_on_error(const struct tensor_error *e) { (void)e; }
+
+bool test_size_t_array_match(const char *file, const char *function, int line, const size_t *actual, const size_t *expected, size_t n) {
+	bool all_match = true;
+	for (size_t i = 0; i < n; i++) {
+		if (actual[i] != expected[i]) {
+			test_fail(file, function, line, "size_t array mismatch at position %zu, expected: %zu, got: %zu", i, expected[i], actual[i]);
+			all_match = false;
+		}
+	}
+	return all_match;
+}

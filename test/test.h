@@ -47,6 +47,8 @@ bool test_tensor_matches(
 );
 // clang-format on
 
+bool test_size_t_array_match(const char *file, const char *function, int line, const size_t *actual, const size_t *expected, size_t n);
+
 void error_run_tests(void);
 void storage_run_tests(void);
 void tensor_run_tests(void);
@@ -169,6 +171,11 @@ void tensor_run_tests(void);
 #define ASSERT_TENSOR(t, ndims, dims, values, tolerance)                                                                                                                                                                                                                                                   \
 	do {                                                                                                                                                                                                                                                                                                   \
 		(void)test_tensor_matches(__FILE__, __func__, __LINE__, (t), (ndims), (dims), (values), (tolerance));                                                                                                                                                                                              \
+	} while (0)
+
+#define ASSERT_EQ_SIZE_T_ARRAY(actual, expected, n)                                                                                                                                                                                                                                                        \
+	do {                                                                                                                                                                                                                                                                                                   \
+		(void)test_size_t_array_match(__FILE__, __func__, __LINE__, (actual), (expected), (n));                                                                                                                                                                                                            \
 	} while (0)
 
 #endif /* TEST_H */
