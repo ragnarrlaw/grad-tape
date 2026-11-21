@@ -64,25 +64,25 @@ and the code can be matched up. Tick the Status box once the test exists and pas
 
 | ID | Function | Description | Input | Expected | Status |
 |---|---|---|---|---|---|
-| HLP-01 | `calculate_strides` | 3-D | `[2, 3, 4]` | `[12, 4, 1]` | [ ] |
-| HLP-02 | `calculate_strides` | 4-D | `[3, 3, 3, 3]` | `[27, 9, 3, 1]` | [ ] |
-| HLP-03 | `calculate_strides` | Size-1 dim | `[5, 1]` | `[1, 1]` | [ ] |
-| HLP-04 | `calculate_total_elements` | Normal | `[2, 3, 4]` | 24 | [ ] |
-| HLP-05 | `calculate_total_elements` | Zero dim | `[2, 0]` | ARGUMENT | [ ] |
-| HLP-06 | `calculate_total_elements` | Overflow | `[SIZE_MAX, 2]` | OVERFLOW | [ ] |
-| HLP-07 | `unroll_flat_index` | Flat → index on `[20, 3, 3]` | 0 / 99 / 100 / 179 | `[0,0,0]` / `[11,0,0]` / `[11,0,1]` / `[19,2,2]` | [ ] |
-| HLP-08 | `calculate_fans` | Linear weight | `[784, 128]` | fan_in 784, fan_out 128 | [ ] |
-| HLP-09 | `calculate_fans` | Conv-style weight | `[3, 16, 3, 3]` | receptive field 9 → fan_in 27, fan_out 144 | [ ] |
-| HLP-10 | `calculate_fans` | Zero dim | `[784, 0]` | ARGUMENT | [ ] |
-| HLP-11 | `compute_broadcast_shape` | Row | `[2,3]` & `[1,3]` | `[2, 3]` | [ ] |
-| HLP-12 | `compute_broadcast_shape` | Both stretched | `[2,1]` & `[1,4]` | `[2, 4]` | [ ] |
-| HLP-13 | `compute_broadcast_shape` | Larger-is-1 case | `[5,1,1]` & `[2,3]` | `[5, 2, 3]` | [ ] |
-| HLP-14 | `compute_broadcast_shape` | Missing leading dim | `[2,3]` & `[4,2,3]` | `[4, 2, 3]` | [ ] |
-| HLP-15 | `compute_broadcast_shape` | Conflict | `[2,3]` & `[2,2]` | SHAPE | [ ] |
-| HLP-16 | `compute_expanded_strides` | Add leading dim | `[1,3]` strides `[3,1]` → `[4,1,3]` | `[0, 3, 1]` | [ ] |
-| HLP-17 | `compute_expanded_strides` | Stretch a column | `[2,1]` strides `[1,1]` → `[2,3]` | `[1, 0]` | [ ] |
-| HLP-18 | `compute_expanded_strides` | Conflict | `[2,3]` → `[2,2]` | SHAPE | [ ] |
-| HLP-19 | `index_advance` | Walks every index in order *(once the helper exists)* | `[2, 3, 4]` from `[0,0,0]` | 23 advances in row-major order, 24th returns false | [ ] |
+| HLP-01 | `calculate_strides` | 3-D | `[2, 3, 4]` | `[12, 4, 1]` | [x] |
+| HLP-02 | `calculate_strides` | 4-D | `[3, 3, 3, 3]` | `[27, 9, 3, 1]` | [x] |
+| HLP-03 | `calculate_strides` | Size-1 dim | `[5, 1]` | `[1, 1]` | [x] |
+| HLP-04 | `calculate_total_elements` | Normal | `[2, 3, 4]` | 24 | [x] |
+| HLP-05 | `calculate_total_elements` | Zero dim | `[2, 0]` | ARGUMENT | [x] |
+| HLP-06 | `calculate_total_elements` | Overflow | `[SIZE_MAX, 2]` | OVERFLOW | [x] |
+| HLP-07 | `unroll_flat_index` | Flat → index on `[20, 3, 3]` | 0 / 99 / 100 / 179 | `[0,0,0]` / `[11,0,0]` / `[11,0,1]` / `[19,2,2]` | [x] |
+| HLP-08 | `calculate_fans` | Linear weight | `[784, 128]` | fan_in 784, fan_out 128 | [x] |
+| HLP-09 | `calculate_fans` | Conv-style weight | `[3, 16, 3, 3]` | receptive field 9 → fan_in 27, fan_out 144 | [x] |
+| HLP-10 | `calculate_fans` | Zero dim | `[784, 0]` | ARGUMENT | [x] |
+| HLP-11 | `compute_broadcast_shape` | Row | `[2,3]` & `[1,3]` | `[2, 3]` | [x] |
+| HLP-12 | `compute_broadcast_shape` | Both stretched | `[2,1]` & `[1,4]` | `[2, 4]` | [x] |
+| HLP-13 | `compute_broadcast_shape` | Larger-is-1 case | `[5,1,1]` & `[2,3]` | `[5, 2, 3]` | [x] |
+| HLP-14 | `compute_broadcast_shape` | Missing leading dim | `[2,3]` & `[4,2,3]` | `[4, 2, 3]` | [x] |
+| HLP-15 | `compute_broadcast_shape` | Conflict | `[2,3]` & `[2,2]` | SHAPE | [x] |
+| HLP-16 | `compute_expanded_strides` | Add leading dim | `[1,3]` strides `[3,1]` → `[4,1,3]` | `[0, 3, 1]` | [x] |
+| HLP-17 | `compute_expanded_strides` | Stretch a column | `[2,1]` strides `[1,1]` → `[2,3]` | `[1, 0]` | [x] |
+| HLP-18 | `compute_expanded_strides` | Conflict | `[2,3]` → `[2,2]` | SHAPE | [x] |
+| HLP-19 | `index_advance` | Walks every index in order *(once the helper exists)* | `[2, 3, 4]` from `[0,0,0]` | 23 advances in row-major order, 24th returns false | [x] |
 
 ## Creation
 
