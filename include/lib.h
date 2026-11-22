@@ -141,6 +141,20 @@ enum tensor_status tensor_sum_along_axis_and_add_to(const struct tensor *src, si
 
 enum tensor_status tensor_matmul(const struct tensor *a, const struct tensor *b, struct tensor *out);
 
+enum tensor_status tensor_matmul_add_to(const struct tensor *a, const struct tensor *b, struct tensor *out);
+enum tensor_status tensor_sum_over_broadcast_axes_add_to(const struct tensor *broadcasted, struct tensor *out);
+enum tensor_status tensor_sum_all(const struct tensor *src, float *out);
+enum tensor_status tensor_item(const struct tensor *src, float *value); // return the value of a [1, 1] - single element tensor
+enum tensor_status tensor_relu(const struct tensor *src, struct tensor *out);
+enum tensor_status tensor_relu_backward_add(struct tensor *input, struct tensor *grad_out, struct tensor *grad_in); // grad_out means the gradient coming in, the grad_in means what we calculate to send back
+enum tensor_status tensor_tanh(const struct tensor *src, struct tensor *out);
+enum tensor_status tensor_tanh_backward_add(struct tensor *output, struct tensor *grad_out, struct tensor *grad_in); // grad_out means the gradient coming in, the grad_in means what we calculate to send back
+enum tensor_status tensor_mse(struct tensor *pred, struct tensor *target, struct tensor *loss_out);
+enum tensor_status tensor_softmax_cross_entropy(struct tensor *logits, struct tensor *labels_one_hot, struct tensor *loss_out, struct tensor *probabilities_saved);
+enum tensor_status tensor_one_hot(const struct tensor *labels, const size_t n_labels, const size_t n_classes, struct tensor *out);
+enum tensor_status tensor_argmax_along_last_axis(struct tensor *src, struct tensor *indices_out, size_t n_rows);
+enum tensor_status tensor_sgd_update(struct tensor *param, struct tensor *grad, float learning_rate);
+
 struct tensor *tensor_view(const struct tensor *src, size_t offset, const size_t ndims, const size_t *dims, const size_t *strides);
 struct tensor *tensor_reshape(const struct tensor *a, const size_t ndims, const size_t *dims);
 struct tensor *tensor_transpose(const struct tensor *src);
