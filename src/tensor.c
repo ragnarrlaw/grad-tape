@@ -721,10 +721,7 @@ static float op_minimum(float a, float b) {
 
 static float op_tanh(float x) { return tanhf(x); }
 
-
-static float op_power(float x, float y) {
-	return powf(x, y);
-}
+static float op_power(float x, float y) { return powf(x, y); }
 
 /* ------------------------------------------------------------------------------------------------------------------------ */
 
@@ -1128,9 +1125,7 @@ enum tensor_status tensor_relu_backward_add_to(const struct tensor *input, const
 	return TENSOR_OK;
 }
 
-enum tensor_status tensor_tanh(const struct tensor *src, struct tensor *out) {
-	return tensor_unary_op(src, out, op_tanh);
-}
+enum tensor_status tensor_tanh(const struct tensor *src, struct tensor *out) { return tensor_unary_op(src, out, op_tanh); }
 
 // grad_out means the gradient coming in, the grad_in means what we calculate to send back
 enum tensor_status tensor_tanh_backward_add_to(const struct tensor *output, const struct tensor *grad_out, struct tensor *grad_in) {
@@ -1167,7 +1162,7 @@ enum tensor_status tensor_mse(const struct tensor *prediction, const struct tens
 	CHECK_OR_RETURN_STATUS(loss_out->ndims == 2 && loss_out->dims[0] == 1 && loss_out->dims[1] == 1, TENSOR_ERR_SHAPE, "loss output must be [1, 1], got ndims %zu", loss_out->ndims);
 
 	size_t idx[MAX_DIMS] = {0};
-	double element_count = (double)prediction->n_elements; 
+	double element_count = (double)prediction->n_elements;
 	double sum_of_squares = 0.0;
 	do {
 		size_t prediction_idx = index_to_offset(prediction->ndims, prediction->strides, idx);
@@ -1207,10 +1202,44 @@ enum tensor_status tensor_mse_backward_add_to(const struct tensor *input, const 
 	return TENSOR_OK;
 }
 
-enum tensor_status tensor_softmax_cross_entropy(const struct tensor *logits, const struct tensor *labels_one_hot, struct tensor *loss_out, struct tensor *probabilities_saved);
-enum tensor_status tensor_one_hot(const struct tensor *labels, const size_t n_labels, const size_t n_classes, struct tensor *out);
+// clang-format off
+// this accepts soft labels
+enum tensor_status tensor_softmax_cross_entropy(
+  const struct tensor *logits,
+  const size_t *labels, const size_t n_labels, const size_t n_classes, 
+  struct tensor *loss_out, struct tensor *probabilities_saved
+) {
+	// clang-format on
+	return TENSOR_OK;
+}
+
 enum tensor_status tensor_argmax_along_last_axis(struct tensor *src, struct tensor *indices_out, size_t n_rows);
 enum tensor_status tensor_sgd_update(struct tensor *param, struct tensor *grad, float learning_rate);
+
+// labels must be in the range [0, n_classes)
+enum tensor_status tensor_one_hot(const size_t *labels, const size_t n_labels, const size_t n_classes, struct tensor *out) {
+	CHECK_OR_RETURN_STATUS(labels != NULL, TENSOR_ERR_ARGUMENT, "labels set to NULL");
+	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "output tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(n_labels > 0, TENSOR_ERR_ARGUMENT, "number of labels set zero");
+	CHECK_OR_RETURN_STATUS(n_classes > 0, TENSOR_ERR_ARGUMENT, "number of classes set zero");
+	for (size_t i = out->ndims; i-- > 0;) {
+		CHECK_OR_RETURN_STATUS(out->strides[i] != 0, TENSOR_ERR_LAYOUT, "output tensor is an expanded view, cannot write to an expanded view");
+	}
+	CHECK_OR_RETURN_STATUS(out->ndims == 2 && out->dims[0] == n_labels && out->dims[1] == n_classes, TENSOR_ERR_SHAPE, "output must be [%zu, %zu]", n_labels, n_classes);
+
+	for (size_t i = 0; i < n_labels; i++) {
+		CHECK_OR_RETURN_STATUS(labels[i] < n_classes, TENSOR_ERR_ARGUMENT, "label %zu is %zu, must be in [0, %zu)", i, labels[i], n_classes);
+	}
+
+	enum tensor_status s = tensor_fill_in_place(out, 0.0f);
+	if (s != TENSOR_OK) {
+		return s;
+	}
+	for (size_t i = 0; i < n_labels; i++) {
+		out->data_ptr[i * out->strides[out->ndims - 2] + labels[i] * out->strides[out->ndims - 1]] = 1.0f;
+	}
+	return TENSOR_OK;
+}
 
 /* ------------------------------------------------------------------------------------------------------------------------ */
 
