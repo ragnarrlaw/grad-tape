@@ -127,6 +127,8 @@ enum tensor_status tensor_add(const struct tensor *a, const struct tensor *b, st
 enum tensor_status tensor_sub(const struct tensor *a, const struct tensor *b, struct tensor *out);
 enum tensor_status tensor_mul(const struct tensor *a, const struct tensor *b, struct tensor *out);
 enum tensor_status tensor_div(const struct tensor *a, const struct tensor *b, struct tensor *out);
+enum tensor_status tensor_maximum(const struct tensor *a, const struct tensor *b, struct tensor *out);
+enum tensor_status tensor_minimum(const struct tensor *a, const struct tensor *b, struct tensor *out);
 enum tensor_status tensor_binary_op(const struct tensor *a, const struct tensor *b, struct tensor *out, tensor_binary_op_fn fn);
 enum tensor_status tensor_unary_op(const struct tensor *a, struct tensor *out, tensor_unary_op_fn fn);
 
@@ -134,6 +136,8 @@ enum tensor_status tensor_add_scalar(const struct tensor *a, float val, struct t
 enum tensor_status tensor_sub_scalar(const struct tensor *a, float val, struct tensor *out);
 enum tensor_status tensor_div_scalar(const struct tensor *a, float val, struct tensor *out);
 enum tensor_status tensor_mul_scalar(const struct tensor *a, float val, struct tensor *out);
+enum tensor_status tensor_maximum_scalar(const struct tensor *a, float val, struct tensor *out);
+enum tensor_status tensor_minimum_scalar(const struct tensor *a, float val, struct tensor *out);
 enum tensor_status tensor_scalar_op(const struct tensor *a, struct tensor *out, float scalar, tensor_scalar_op_fn fn);
 
 struct tensor *tensor_sum_along_axis(const struct tensor *a, size_t axis);
@@ -146,11 +150,12 @@ enum tensor_status tensor_sum_over_broadcast_axes_add_to(const struct tensor *br
 enum tensor_status tensor_sum_all(const struct tensor *src, float *out);
 enum tensor_status tensor_item(const struct tensor *src, float *value); // return the value of a [1, 1] - single element tensor
 enum tensor_status tensor_relu(const struct tensor *src, struct tensor *out);
-enum tensor_status tensor_relu_backward_add(struct tensor *input, struct tensor *grad_out, struct tensor *grad_in); // grad_out means the gradient coming in, the grad_in means what we calculate to send back
+enum tensor_status tensor_relu_backward_add_to(const struct tensor *input, const struct tensor *grad_out, struct tensor *grad_in); // grad_out means the gradient coming in, the grad_in means what we calculate to send back
 enum tensor_status tensor_tanh(const struct tensor *src, struct tensor *out);
-enum tensor_status tensor_tanh_backward_add(struct tensor *output, struct tensor *grad_out, struct tensor *grad_in); // grad_out means the gradient coming in, the grad_in means what we calculate to send back
-enum tensor_status tensor_mse(struct tensor *pred, struct tensor *target, struct tensor *loss_out);
-enum tensor_status tensor_softmax_cross_entropy(struct tensor *logits, struct tensor *labels_one_hot, struct tensor *loss_out, struct tensor *probabilities_saved);
+enum tensor_status tensor_tanh_backward_add_to(const struct tensor *output, const struct tensor *grad_out, struct tensor *grad_in); // grad_out means the gradient coming in, the grad_in means what we calculate to send back
+enum tensor_status tensor_mse(const struct tensor *pred, const struct tensor *target, struct tensor *loss_out);
+enum tensor_status tensor_mse_backward_add_to(const struct tensor *input, const struct tensor *target, const struct tensor *grad_out, struct tensor *grad_in);
+enum tensor_status tensor_softmax_cross_entropy(const struct tensor *logits, const struct tensor *labels_one_hot, struct tensor *loss_out, struct tensor *probabilities_saved);
 enum tensor_status tensor_one_hot(const struct tensor *labels, const size_t n_labels, const size_t n_classes, struct tensor *out);
 enum tensor_status tensor_argmax_along_last_axis(struct tensor *src, struct tensor *indices_out, size_t n_rows);
 enum tensor_status tensor_sgd_update(struct tensor *param, struct tensor *grad, float learning_rate);
