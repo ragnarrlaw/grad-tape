@@ -17,6 +17,7 @@ static enum tensor_status calculate_fans(const size_t ndims, const size_t *dims,
 static enum tensor_status calculate_total_elements(const size_t ndims, const size_t *dims, size_t *n_elements);
 // need this guy for multi-thread cases, when giving blocks of starting points to threads as starting points.
 static void unroll_flat_index(const size_t index, const size_t ndims, const size_t *dims, size_t *out_index);
+static enum tensor_status matmul_op(const struct tensor *a, const struct tensor *b, struct tensor *out, float alpha, float beta);
 static void mm_2d_kernel(size_t m, size_t n, size_t k, const float *a, size_t a_row_stride, size_t a_col_stride, const float *b, size_t b_row_stride, size_t b_col_stride, float *o, size_t o_row_stride, size_t o_col_stride);
 static void gemm_2d_kernel(size_t m, size_t n, size_t k, const float *a, size_t a_row_stride, size_t a_col_stride, const float *b, size_t b_row_stride, size_t b_col_stride, float *o, size_t o_row_stride, size_t o_col_stride, float alpha, float beta);
 static enum tensor_status compute_expanded_tensor_strides(const struct tensor *src, const size_t ndims, const size_t *dims, size_t *strides_out);
@@ -32,6 +33,11 @@ static float op_add(float a, float b);
 static float op_sub(float a, float b);
 static float op_mul(float a, float b);
 static float op_div(float a, float b);
+static float op_maximum(float a, float b);
+static float op_minimum(float a, float b);
+
+static float op_tanh(float x);
+static float op_power(float x, float y); // x raised to the power y
 
 struct tensor *tensor_init(const size_t ndims, const size_t *dims) {
 	CHECK_OR_RETURN_NULL(ndims > 1, TENSOR_ERR_ARGUMENT, "number of dimension should be greater than one, got %zu", ndims);
@@ -417,7 +423,12 @@ enum tensor_status tensor_add(const struct tensor *a, const struct tensor *b, st
 enum tensor_status tensor_sub(const struct tensor *a, const struct tensor *b, struct tensor *out) { return tensor_binary_op(a, b, out, op_sub); }
 
 enum tensor_status tensor_mul(const struct tensor *a, const struct tensor *b, struct tensor *out) { return tensor_binary_op(a, b, out, op_mul); }
+
 enum tensor_status tensor_div(const struct tensor *a, const struct tensor *b, struct tensor *out) { return tensor_binary_op(a, b, out, op_div); }
+
+enum tensor_status tensor_maximum(const struct tensor *a, const struct tensor *b, struct tensor *out) { return tensor_binary_op(a, b, out, op_maximum); }
+
+enum tensor_status tensor_minimum(const struct tensor *a, const struct tensor *b, struct tensor *out) { return tensor_binary_op(a, b, out, op_minimum); }
 
 enum tensor_status tensor_binary_op(const struct tensor *a, const struct tensor *b, struct tensor *out, tensor_binary_op_fn fn) {
 	CHECK_OR_RETURN_STATUS(a != NULL, TENSOR_ERR_ARGUMENT, "input tensor 'a' cannot be NULL");
@@ -492,6 +503,7 @@ enum tensor_status tensor_unary_op(const struct tensor *a, struct tensor *out, t
 
 	for (size_t i = a->ndims; i-- > 0;) {
 		CHECK_OR_RETURN_STATUS(out->dims[i] == a->dims[i], TENSOR_ERR_SHAPE, "source tensor and output tensor have different dimensions for %zu dimension, source: %zu and destination: %zu", i, a->dims[i], out->dims[i]);
+		CHECK_OR_RETURN_STATUS(out->strides[i] != 0, TENSOR_ERR_LAYOUT, "output tensor is an expanded view, cannot write to an expanded view");
 	}
 
 	size_t index[MAX_DIMS] = {0};
@@ -525,6 +537,10 @@ enum tensor_status tensor_sub_scalar(const struct tensor *src, float scalar, str
 enum tensor_status tensor_div_scalar(const struct tensor *src, float scalar, struct tensor *out) { return tensor_scalar_op(src, out, scalar, op_div); }
 
 enum tensor_status tensor_mul_scalar(const struct tensor *src, float scalar, struct tensor *out) { return tensor_scalar_op(src, out, scalar, op_mul); }
+
+enum tensor_status tensor_maximum_scalar(const struct tensor *src, float scalar, struct tensor *out) { return tensor_scalar_op(src, out, scalar, op_maximum); }
+
+enum tensor_status tensor_minimum_scalar(const struct tensor *src, float scalar, struct tensor *out) { return tensor_scalar_op(src, out, scalar, op_minimum); }
 
 enum tensor_status tensor_scalar_op(const struct tensor *src, struct tensor *out, float scalar, tensor_scalar_op_fn fn) {
 	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
@@ -686,6 +702,29 @@ static float op_sub(float a, float b) { return a - b; }
 static float op_mul(float a, float b) { return a * b; }
 
 static float op_div(float a, float b) { return a / b; }
+
+static float op_maximum(float a, float b) {
+	if (isnan(a) || isnan(b)) {
+		return NAN;
+	} else {
+		return a > b ? a : b;
+	}
+}
+
+static float op_minimum(float a, float b) {
+	if (isnan(a) || isnan(b)) {
+		return NAN;
+	} else {
+		return a < b ? a : b;
+	}
+}
+
+static float op_tanh(float x) { return tanhf(x); }
+
+
+static float op_power(float x, float y) {
+	return powf(x, y);
+}
 
 /* ------------------------------------------------------------------------------------------------------------------------ */
 
@@ -929,7 +968,13 @@ enum tensor_status tensor_sum_along_axis_and_add_to(const struct tensor *src, si
 	return TENSOR_OK;
 }
 
-enum tensor_status tensor_matmul(const struct tensor *a, const struct tensor *b, struct tensor *out) {
+// alpha set to 1 and beta set to 0 will clear every single output cell to zero before performing the addition
+enum tensor_status tensor_matmul(const struct tensor *a, const struct tensor *b, struct tensor *out) { return matmul_op(a, b, out, 1, 0); }
+
+// alpha set to 1 and beta set to 1 will not clear every single output cell to zero before performing the addition, so it's like compute a @ b and add the result to out
+enum tensor_status tensor_matmul_add_to(const struct tensor *a, const struct tensor *b, struct tensor *out) { return matmul_op(a, b, out, 1, 1); }
+
+static enum tensor_status matmul_op(const struct tensor *a, const struct tensor *b, struct tensor *out, float alpha, float beta) {
 	CHECK_OR_RETURN_STATUS(a != NULL, TENSOR_ERR_ARGUMENT, "tensor 'a' set to NULL");
 	CHECK_OR_RETURN_STATUS(b != NULL, TENSOR_ERR_ARGUMENT, "tensor 'b' set to NULL");
 	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "output tensor set to NULL");
@@ -939,6 +984,9 @@ enum tensor_status tensor_matmul(const struct tensor *a, const struct tensor *b,
 	CHECK_OR_RETURN_STATUS(b->ndims >= 2, TENSOR_ERR_SHAPE, "input tensor 'b' must have at least 2 dimensions");
 	CHECK_OR_RETURN_STATUS(out->ndims >= 2, TENSOR_ERR_SHAPE, "output tensor must have at least 2 dimensions");
 	CHECK_OR_RETURN_STATUS(a->dims[a->ndims - 1] == b->dims[b->ndims - 2], TENSOR_ERR_SHAPE, "input tensor 'a' last dimension and the input tenor 'b' second to last dimension must be the same to perform the linear transformation");
+	for (size_t j = out->ndims; j-- > 0;) {
+		CHECK_OR_RETURN_STATUS(out->strides[j] != 0, TENSOR_ERR_LAYOUT, "output tensor is an expanded view, cannot write to an expanded tensor");
+	}
 
 	size_t resulting_batch_ndims = 0;
 	size_t resulting_batch_dims[MAX_DIMS] = {0};
@@ -994,7 +1042,7 @@ enum tensor_status tensor_matmul(const struct tensor *a, const struct tensor *b,
       (a->data_ptr + tmp_idx_a), a->strides[a->ndims - 2], a->strides[a->ndims - 1], 
       (b->data_ptr + tmp_idx_b), b->strides[b->ndims - 2], b->strides[b->ndims - 1], 
       (out->data_ptr + tmp_idx_o), out->strides[out->ndims - 2], out->strides[out->ndims - 1],
-      1, 0 // alpha set to 1 and beta set to 0 will clear every single output cell to zero before performing the addition
+      alpha, beta
     );
 		// clang-format on
 		batch_counter[resulting_batch_ndims >= 1 ? resulting_batch_ndims - 1 : 0]++;
@@ -1007,6 +1055,164 @@ enum tensor_status tensor_matmul(const struct tensor *a, const struct tensor *b,
 	}
 	return TENSOR_OK;
 }
+
+/* ------------------------------------------------------------------------------------------------------------------------ */
+
+// in this case the broadcasted tensor is considered the tensor broadcasted to fit the source tensor
+enum tensor_status tensor_sum_over_broadcast_axes_add_to(const struct tensor *src, struct tensor *broadcasted) {
+	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(broadcasted != NULL, TENSOR_ERR_ARGUMENT, "broadcasted tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(src->ndims >= broadcasted->ndims, TENSOR_ERR_SHAPE, "source tensor has less dimensions than broadcasted tensor");
+	// find the axes by comparing the broadcasted tensor to output tensor
+	size_t broadcasted_op_strides[MAX_DIMS] = {0};
+	enum tensor_status s = compute_expanded_strides(broadcasted->ndims, broadcasted->dims, broadcasted->strides, src->ndims, src->dims, broadcasted_op_strides);
+	if (s != TENSOR_OK) {
+		return s;
+	}
+
+	size_t idx[MAX_DIMS] = {0};
+	do {
+		size_t idx_src = index_to_offset(src->ndims, src->strides, idx);
+		size_t idx_bcast = index_to_offset(src->ndims, broadcasted_op_strides, idx);
+		broadcasted->data_ptr[idx_bcast] += src->data_ptr[idx_src];
+	} while (index_advance(src->ndims, src->dims, idx));
+	return TENSOR_OK;
+}
+
+enum tensor_status tensor_sum_all(const struct tensor *src, float *out) {
+	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "output to write to is set to NULL");
+
+	size_t idx[MAX_DIMS] = {0};
+	do {
+		size_t idx_src = index_to_offset(src->ndims, src->strides, idx);
+		*out += src->data_ptr[idx_src];
+	} while (index_advance(src->ndims, src->dims, idx));
+	return TENSOR_OK;
+}
+
+// return the value of a [1, 1, 1] - single element tensor of any dimension
+enum tensor_status tensor_item(const struct tensor *src, float *value) {
+	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(value != NULL, TENSOR_ERR_ARGUMENT, "value to write to is set to NULL");
+
+	for (size_t i = src->ndims; i-- > 0;) {
+		CHECK_OR_RETURN_STATUS(src->dims[i] == 1, TENSOR_ERR_LAYOUT, "source tensor packs more than a single element, has more than 1 dimension at %zu dim with value as %zu", i, src->dims[i]);
+	}
+	*value = *src->data_ptr;
+	return TENSOR_OK;
+}
+
+enum tensor_status tensor_relu(const struct tensor *src, struct tensor *out) { return tensor_maximum_scalar(src, 0.0f, out); }
+
+// grad_out means the gradient coming in, the grad_in means what we calculate to send back, so it maintains the src, out order
+enum tensor_status tensor_relu_backward_add_to(const struct tensor *input, const struct tensor *grad_out, struct tensor *grad_in) {
+	CHECK_OR_RETURN_STATUS(input != NULL, TENSOR_ERR_ARGUMENT, "input tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(grad_out != NULL, TENSOR_ERR_ARGUMENT, "tensor with gradients of the output values set to NULL");
+	CHECK_OR_RETURN_STATUS(grad_in != NULL, TENSOR_ERR_ARGUMENT, "tensor with gradients of the input values set to NULL");
+	CHECK_OR_RETURN_STATUS(input->ndims == grad_out->ndims, TENSOR_ERR_SHAPE, "input tensor and tensor with gradients of the output values have different dimensions");
+	CHECK_OR_RETURN_STATUS(input->ndims == grad_in->ndims, TENSOR_ERR_SHAPE, "input tensor and tensor with gradients of the input values have different dimensions");
+	for (size_t i = input->ndims; i-- > 0;) {
+		CHECK_OR_RETURN_STATUS(input->dims[i] == grad_out->dims[i], TENSOR_ERR_SHAPE, "input tensor and tensor with gradients of the output values have different dimensions for dimension %zu as input: %zu, grad_out: %zu", i, input->dims[i], grad_out->dims[i]);
+		CHECK_OR_RETURN_STATUS(input->dims[i] == grad_in->dims[i], TENSOR_ERR_SHAPE, "input tensor and tensor with gradients of the input have different dimensions for dimension %zu as input: %zu, grad_in: %zu", i, input->dims[i], grad_in->dims[i]);
+		CHECK_OR_RETURN_STATUS(grad_in->strides[i] != 0, TENSOR_ERR_LAYOUT, "tensor with gradients of the input is an expanded view, cannot write to an expanded view");
+	}
+
+	size_t idx[MAX_DIMS] = {0};
+	do {
+		size_t input_idx = index_to_offset(input->ndims, input->strides, idx);
+		size_t grad_out_idx = index_to_offset(input->ndims, grad_out->strides, idx);
+		size_t grad_in_idx = index_to_offset(input->ndims, grad_in->strides, idx);
+		grad_in->data_ptr[grad_in_idx] += input->data_ptr[input_idx] > 0 ? grad_out->data_ptr[grad_out_idx] : 0.0f;
+	} while (index_advance(input->ndims, input->dims, idx));
+	return TENSOR_OK;
+}
+
+enum tensor_status tensor_tanh(const struct tensor *src, struct tensor *out) {
+	return tensor_unary_op(src, out, op_tanh);
+}
+
+// grad_out means the gradient coming in, the grad_in means what we calculate to send back
+enum tensor_status tensor_tanh_backward_add_to(const struct tensor *output, const struct tensor *grad_out, struct tensor *grad_in) {
+	CHECK_OR_RETURN_STATUS(output != NULL, TENSOR_ERR_ARGUMENT, "output tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(grad_out != NULL, TENSOR_ERR_ARGUMENT, "tensor with gradients of the output values set to NULL");
+	CHECK_OR_RETURN_STATUS(grad_in != NULL, TENSOR_ERR_ARGUMENT, "tensor with gradients of the input values set to NULL");
+	CHECK_OR_RETURN_STATUS(output->ndims == grad_out->ndims, TENSOR_ERR_SHAPE, "output tensor and tensor with gradients of the output values have different dimensions");
+	CHECK_OR_RETURN_STATUS(output->ndims == grad_in->ndims, TENSOR_ERR_SHAPE, "output tensor and tensor with gradients of the input values have different dimensions");
+	for (size_t i = output->ndims; i-- > 0;) {
+		CHECK_OR_RETURN_STATUS(output->dims[i] == grad_out->dims[i], TENSOR_ERR_SHAPE, "ouput tensor and tensor with gradients of the output values have different dimensions for dimension %zu as output: %zu, grad_out: %zu", i, output->dims[i], grad_out->dims[i]);
+		CHECK_OR_RETURN_STATUS(output->dims[i] == grad_in->dims[i], TENSOR_ERR_SHAPE, "output tensor and tensor with gradients of the input have different dimensions for dimension %zu as output: %zu, grad_in: %zu", i, output->dims[i], grad_in->dims[i]);
+		CHECK_OR_RETURN_STATUS(grad_in->strides[i] != 0, TENSOR_ERR_LAYOUT, "tensor with gradients of the input is an expanded view, cannot write to an expanded view");
+	}
+	size_t idx[MAX_DIMS] = {0};
+	do {
+		size_t output_idx = index_to_offset(output->ndims, output->strides, idx);
+		size_t grad_out_idx = index_to_offset(output->ndims, grad_out->strides, idx);
+		size_t grad_in_idx = index_to_offset(output->ndims, grad_in->strides, idx);
+		float tmp = output->data_ptr[output_idx];
+		grad_in->data_ptr[grad_in_idx] += grad_out->data_ptr[grad_out_idx] * (1.0f - tmp * tmp);
+	} while (index_advance(output->ndims, output->dims, idx));
+	return TENSOR_OK;
+}
+
+// returns a single value containing the loss as a tensor with dims [1, 1]
+enum tensor_status tensor_mse(const struct tensor *prediction, const struct tensor *target, struct tensor *loss_out) {
+	CHECK_OR_RETURN_STATUS(prediction != NULL, TENSOR_ERR_ARGUMENT, "tensor with prediction values set to NULL");
+	CHECK_OR_RETURN_STATUS(target != NULL, TENSOR_ERR_ARGUMENT, "tensor with target values set to NULL");
+	CHECK_OR_RETURN_STATUS(loss_out != NULL, TENSOR_ERR_ARGUMENT, "output tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(prediction->ndims == target->ndims, TENSOR_ERR_SHAPE, "tensor with predictions and tensor with target values have different dimensions");
+	for (size_t i = prediction->ndims; i-- > 0;) {
+		CHECK_OR_RETURN_STATUS(prediction->dims[i] == target->dims[i], TENSOR_ERR_SHAPE, "tensor with predictions and tensor with target values have different dimensions for dimension %zu as prediction: %zu, target: %zu", i, prediction->dims[i], target->dims[i]);
+	}
+	CHECK_OR_RETURN_STATUS(loss_out->ndims == 2 && loss_out->dims[0] == 1 && loss_out->dims[1] == 1, TENSOR_ERR_SHAPE, "loss output must be [1, 1], got ndims %zu", loss_out->ndims);
+
+	size_t idx[MAX_DIMS] = {0};
+	double element_count = (double)prediction->n_elements; 
+	double sum_of_squares = 0.0;
+	do {
+		size_t prediction_idx = index_to_offset(prediction->ndims, prediction->strides, idx);
+		size_t target_idx = index_to_offset(target->ndims, target->strides, idx);
+		double difference = (double)prediction->data_ptr[prediction_idx] - (double)target->data_ptr[target_idx];
+		sum_of_squares += (difference * difference);
+	} while (index_advance(prediction->ndims, prediction->dims, idx));
+	loss_out->data_ptr[0] = (float)(sum_of_squares / element_count);
+	return TENSOR_OK;
+}
+
+// mse backwards assume the grad_out coming from the output nodes are a [1, 1] tensor
+enum tensor_status tensor_mse_backward_add_to(const struct tensor *input, const struct tensor *target, const struct tensor *grad_out, struct tensor *grad_in) {
+	CHECK_OR_RETURN_STATUS(input != NULL, TENSOR_ERR_ARGUMENT, "tensor with input/prediction values set to NULL");
+	CHECK_OR_RETURN_STATUS(target != NULL, TENSOR_ERR_ARGUMENT, "tensor with target values set to NULL");
+	CHECK_OR_RETURN_STATUS(grad_out != NULL, TENSOR_ERR_ARGUMENT, "tensor with gradients of the output values set to NULL");
+	CHECK_OR_RETURN_STATUS(grad_in != NULL, TENSOR_ERR_ARGUMENT, "tensor with gradients of the input values set to NULL");
+	CHECK_OR_RETURN_STATUS(input->ndims == grad_in->ndims, TENSOR_ERR_SHAPE, "input tensor and tensor with gradients of the input values have different dimensions");
+	CHECK_OR_RETURN_STATUS(input->ndims == target->ndims, TENSOR_ERR_SHAPE, "input tensor and tensor with target values have different dimensions");
+	for (size_t i = input->ndims; i-- > 0;) {
+		CHECK_OR_RETURN_STATUS(input->dims[i] == grad_in->dims[i], TENSOR_ERR_SHAPE, "input tensor and tensor with gradients of the input have different dimensions for dimension %zu as input: %zu, grad_in: %zu", i, input->dims[i], grad_in->dims[i]);
+		CHECK_OR_RETURN_STATUS(input->dims[i] == target->dims[i], TENSOR_ERR_SHAPE, "input tensor and tensor with target values have different dimensions for dimension %zu as input: %zu, target: %zu", i, input->dims[i], target->dims[i]);
+		CHECK_OR_RETURN_STATUS(grad_in->strides[i] != 0, TENSOR_ERR_LAYOUT, "tensor with gradients of the input is an expanded view, cannot write to an expanded view");
+	}
+	CHECK_OR_RETURN_STATUS(grad_out->ndims == 2 && grad_out->dims[0] == 1 && grad_out->dims[1] == 1, TENSOR_ERR_SHAPE, "gradient of the output must be [1, 1], got ndims %zu", grad_out->ndims);
+
+	size_t idx[MAX_DIMS] = {0};
+	float element_count = (float)input->n_elements;
+	float scale = (float)grad_out->data_ptr[0] * 2.0f / element_count;
+	do {
+		size_t input_idx = index_to_offset(input->ndims, input->strides, idx);
+		size_t target_idx = index_to_offset(target->ndims, target->strides, idx);
+		size_t grad_in_idx = index_to_offset(grad_in->ndims, grad_in->strides, idx);
+		float difference = (input->data_ptr[input_idx] - target->data_ptr[target_idx]);
+		grad_in->data_ptr[grad_in_idx] += scale * difference;
+	} while (index_advance(input->ndims, input->dims, idx));
+	return TENSOR_OK;
+}
+
+enum tensor_status tensor_softmax_cross_entropy(const struct tensor *logits, const struct tensor *labels_one_hot, struct tensor *loss_out, struct tensor *probabilities_saved);
+enum tensor_status tensor_one_hot(const struct tensor *labels, const size_t n_labels, const size_t n_classes, struct tensor *out);
+enum tensor_status tensor_argmax_along_last_axis(struct tensor *src, struct tensor *indices_out, size_t n_rows);
+enum tensor_status tensor_sgd_update(struct tensor *param, struct tensor *grad, float learning_rate);
+
+/* ------------------------------------------------------------------------------------------------------------------------ */
 
 // clang-format off
 static void mm_2d_kernel(
@@ -1052,7 +1258,6 @@ static void gemm_2d_kernel(
 		}
 	}
 }
-/* ------------------------------------------------------------------------------------------------------------------------ */
 
 static bool index_advance(const size_t ndims, const size_t *dims, size_t *idx) {
 	for (size_t j = ndims; j-- > 0;) {
@@ -1083,6 +1288,11 @@ static bool is_tensor_contiguous(const size_t ndims, const size_t *dims, const s
 	}
 	return is_contiguous;
 }
+
+/* ------------------------------------------------------------------------------------------------------------------------ */
+/* ------------------------------------------------------------------------------------------------------------------------ */
+/* ------------------------------------------------------------------------------------------------------------------------ */
+/* ------------------------------------------------------------------------------------------------------------------------ */
 
 #ifdef TENSOR_CORE_TEST
 
@@ -1412,3 +1622,7 @@ void tensor_run_tests(void) {
 }
 
 #endif /* TENSOR_CORE_TEST */
+/* ------------------------------------------------------------------------------------------------------------------------ */
+/* ------------------------------------------------------------------------------------------------------------------------ */
+/* ------------------------------------------------------------------------------------------------------------------------ */
+/* ------------------------------------------------------------------------------------------------------------------------ */
