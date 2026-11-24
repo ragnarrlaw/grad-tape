@@ -145,6 +145,11 @@ enum tensor_status tensor_sum_along_axis_and_add_to(const struct tensor *src, si
 
 enum tensor_status tensor_matmul(const struct tensor *a, const struct tensor *b, struct tensor *out);
 
+// permutated_dims_order take the INDICES of the dimensions to swap -> [0, 1, 2, 3, 4, 5, 6, 7] -> [0, 3, 1, 5, 4, 2, 6, 7]
+struct tensor *tensor_permutate(const struct tensor *src, size_t n_dims, size_t *permutated_dims_order);
+// dim_to_swap and dim_to_swap_with take the INDICES of the dimensions to swap
+struct tensor *tensor_swapaxes(const struct tensor *src, size_t dim_to_swap, size_t dim_to_swap_with);
+
 enum tensor_status tensor_matmul_add_to(const struct tensor *a, const struct tensor *b, struct tensor *out);
 enum tensor_status tensor_sum_over_broadcast_axes_add_to(const struct tensor *broadcasted, struct tensor *out);
 enum tensor_status tensor_sum_all(const struct tensor *src, float *out);
@@ -155,7 +160,8 @@ enum tensor_status tensor_tanh(const struct tensor *src, struct tensor *out);
 enum tensor_status tensor_tanh_backward_add_to(const struct tensor *output, const struct tensor *grad_out, struct tensor *grad_in); // grad_out means the gradient coming in, the grad_in means what we calculate to send back
 enum tensor_status tensor_mse(const struct tensor *pred, const struct tensor *target, struct tensor *loss_out);
 enum tensor_status tensor_mse_backward_add_to(const struct tensor *input, const struct tensor *target, const struct tensor *grad_out, struct tensor *grad_in);
-enum tensor_status tensor_softmax_cross_entropy(const struct tensor *logits, const size_t *labels, const size_t n_labels, const size_t n_classes, struct tensor *loss_out, struct tensor *probabilities_saved);
+enum tensor_status tensor_softmax_cross_entropy_hard_labels(const struct tensor *logits, const size_t *labels, const size_t n_labels, const size_t n_classes, struct tensor *loss_out, struct tensor *probabilities_saved);
+enum tensor_status tensor_softmax_cross_entropy_soft_labels(const struct tensor *logits, const struct tensor *targets, struct tensor *loss_out, struct tensor *probabilities_saved);
 enum tensor_status tensor_argmax_along_last_axis(struct tensor *src, struct tensor *indices_out, size_t n_rows);
 enum tensor_status tensor_sgd_update(struct tensor *param, struct tensor *grad, float learning_rate);
 

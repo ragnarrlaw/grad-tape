@@ -965,6 +965,41 @@ enum tensor_status tensor_sum_along_axis_and_add_to(const struct tensor *src, si
 	return TENSOR_OK;
 }
 
+struct tensor *tensor_permutate(const struct tensor *src, size_t n_dims, size_t permutated_dims_order[MAX_DIMS]) {
+	CHECK_OR_RETURN_NULL(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
+	CHECK_OR_RETURN_NULL(src->ndims == n_dims, TENSOR_ERR_ARGUMENT, "number of dimensions in the source tensor and n_dims of the permutated have difference values, source n_dims: %zu, n_dims: %zu", src->ndims, n_dims);
+	CHECK_OR_RETURN_NULL(permutated_dims_order != NULL, TENSOR_ERR_ARGUMENT, "permutated dimension order is set to NULL");
+	bool seen[MAX_DIMS] = {false};
+	for (size_t i = 0; i < src->ndims; i++) {
+		CHECK_OR_RETURN_NULL(permutated_dims_order[i] < src->ndims, TENSOR_ERR_ARGUMENT, "permutated dimensions include out of bound dimension values, max number of dim values permitted: %zu, got: %zu, at position: %zu", src->ndims, permutated_dims_order[i], i);
+		CHECK_OR_RETURN_NULL(seen[permutated_dims_order[i]] == false, TENSOR_ERR_ARGUMENT, "dimension %zu appears more than once", permutated_dims_order[i]);
+		seen[permutated_dims_order[i]] = true;
+	}
+
+	// swap dims and strides
+	size_t new_dims[MAX_DIMS] = {0};
+	size_t new_strides[MAX_DIMS] = {0};
+	for (size_t i = 0; i < src->ndims; i++) {
+		new_strides[i] = src->strides[permutated_dims_order[i]];
+		new_dims[i] = src->dims[permutated_dims_order[i]];
+	}
+	return tensor_view(src, 0, n_dims, new_dims, new_strides);
+}
+
+struct tensor *tensor_swapaxes(const struct tensor *src, size_t dim_to_swap, size_t dim_to_swap_with) {
+	CHECK_OR_RETURN_NULL(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
+	CHECK_OR_RETURN_NULL(src->ndims > dim_to_swap, TENSOR_ERR_ARGUMENT, "dimension to swap must be less than the number of source tensor number of dimensions %zu, got %zu", src->ndims, dim_to_swap);
+	CHECK_OR_RETURN_NULL(src->ndims > dim_to_swap_with, TENSOR_ERR_ARGUMENT, "dimension to swap with must be less than the number of source tensor number of dimensions %zu, got %zu", src->ndims, dim_to_swap_with);
+
+	size_t new_dims_order[MAX_DIMS] = {0};
+	for (size_t i = 0; i < src->ndims; i++) {
+		new_dims_order[i] = i;
+	}
+	new_dims_order[dim_to_swap] = dim_to_swap_with;
+	new_dims_order[dim_to_swap_with] = dim_to_swap;
+	return tensor_permutate(src, src->ndims, new_dims_order);
+}
+
 // alpha set to 1 and beta set to 0 will clear every single output cell to zero before performing the addition
 enum tensor_status tensor_matmul(const struct tensor *a, const struct tensor *b, struct tensor *out) { return matmul_op(a, b, out, 1, 0); }
 
@@ -1202,14 +1237,103 @@ enum tensor_status tensor_mse_backward_add_to(const struct tensor *input, const 
 	return TENSOR_OK;
 }
 
-// clang-format off
-// this accepts soft labels
-enum tensor_status tensor_softmax_cross_entropy(
-  const struct tensor *logits,
-  const size_t *labels, const size_t n_labels, const size_t n_classes, 
-  struct tensor *loss_out, struct tensor *probabilities_saved
-) {
-	// clang-format on
+// this accepts hard labels - [indices of the proper lables]
+// assumes the class axis in 1 - if not use tensor_permutation and tensor_clone to make a new contiguous tensor
+// so the intended shape of the logit tensor is 2D
+enum tensor_status tensor_softmax_cross_entropy_hard_labels(const struct tensor *logits, const size_t *labels, const size_t n_labels, const size_t n_classes, struct tensor *loss_out, struct tensor *probabilities_saved) {
+	CHECK_OR_RETURN_STATUS(logits != NULL, TENSOR_ERR_ARGUMENT, "tensor with logit inputs set to NULL");
+	CHECK_OR_RETURN_STATUS(n_labels > 0, TENSOR_ERR_ARGUMENT, "number of labels set zero");
+	CHECK_OR_RETURN_STATUS(n_classes > 0, TENSOR_ERR_ARGUMENT, "number of classes set zero");
+	CHECK_OR_RETURN_STATUS(loss_out != NULL, TENSOR_ERR_ARGUMENT, "loss output tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(loss_out->ndims == 2 && loss_out->dims[0] == 1 && loss_out->dims[1] == 1, TENSOR_ERR_SHAPE, "loss output tensor should be a [1, 1] tensor");
+	CHECK_OR_RETURN_STATUS(logits->ndims == 2 && logits->dims[0] == n_labels && logits->dims[1] == n_classes, TENSOR_ERR_SHAPE, "logits tensor should have 2 dims and dim[0] must be the number of label: %zu and the dim[1] should be equal to the number of classes: %zu", n_labels, n_classes);
+	if (probabilities_saved != NULL) {
+		for (size_t i = 0; i < probabilities_saved->ndims; i++) {
+			CHECK_OR_RETURN_STATUS(probabilities_saved->strides[i] != 0, TENSOR_ERR_LAYOUT, "tensor probabilities_saved is an extended view, cannot wirte to a view");
+		}
+		CHECK_OR_RETURN_STATUS(probabilities_saved->ndims == 2 && probabilities_saved->dims[0] == n_labels && probabilities_saved->dims[1] == n_classes, TENSOR_ERR_SHAPE, "to save the probabilities, probabilities_saved tensor should have 2 dims and dim[0] must be the number of label: %zu and the dim[1] should be equal to the number of classes: %zu", n_labels, n_classes);
+	}
+
+	for (size_t i = 0; i < n_labels; i++) {
+		CHECK_OR_RETURN_STATUS(labels[i] < n_classes, TENSOR_ERR_ARGUMENT, "each label must belong to a class, label at %zu is expected to be less than %zu, got %zu", i, n_classes, labels[i]);
+	}
+
+	double loss = 0.0;
+
+	for (size_t i = 0; i < n_labels; i++) {
+		float sum = 0.0f;
+		float log_sum_exp = 0.0f;
+		float max = logits->data_ptr[i * logits->strides[0] + 0 * logits->strides[1]];
+		for (size_t j = 1; j < n_classes; j++) {
+			max = logits->data_ptr[i * logits->strides[0] + j * logits->strides[1]] > max ? logits->data_ptr[i * logits->strides[0] + j * logits->strides[1]] : max;
+		}
+		for (size_t j = 0; j < n_classes; j++) {
+			sum += expf(logits->data_ptr[i * logits->strides[0] + j * logits->strides[1]] - max);
+		}
+		log_sum_exp = logf(sum);
+		if (probabilities_saved) {
+			for (size_t j = 0; j < n_classes; j++) {
+				probabilities_saved->data_ptr[i * probabilities_saved->strides[0] + j * probabilities_saved->strides[1]] = expf(logits->data_ptr[i * logits->strides[0] + j * logits->strides[1]] - max) / sum;
+			}
+		}
+		// loss per row = −(z[label] − max − log_sum_exp) - this happens because it's one-hot or hard label format
+		loss += -((double)logits->data_ptr[i * logits->strides[0] + labels[i] * logits->strides[1]] - (double)max - (double)log_sum_exp);
+	}
+	loss_out->data_ptr[0] = loss / (float)n_labels;
+	return TENSOR_OK;
+}
+
+// this accepts soft labels - [N, C] tensor - N -> number of labels, and C -> number of classes
+// assumes the class axis in 1 - if not use tensor_permutation and tensor_clone to make a new contiguous tensor
+// so the intended shape of the logit tensor is 2D
+enum tensor_status tensor_softmax_cross_entropy_soft_labels(const struct tensor *logits, const struct tensor *targets, struct tensor *loss_out, struct tensor *probabilities_saved) {
+	CHECK_OR_RETURN_STATUS(logits != NULL, TENSOR_ERR_ARGUMENT, "tensor with logit inputs set to NULL");
+	CHECK_OR_RETURN_STATUS(targets != NULL, TENSOR_ERR_ARGUMENT, "tensor with logit inputs set to NULL");
+	CHECK_OR_RETURN_STATUS(loss_out != NULL, TENSOR_ERR_ARGUMENT, "loss output tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(targets->ndims == 2, TENSOR_ERR_SHAPE, "tensor with target soft distributions must be a 2D tensor");
+	CHECK_OR_RETURN_STATUS(loss_out->ndims == 2 && loss_out->dims[0] == 1 && loss_out->dims[1] == 1, TENSOR_ERR_SHAPE, "loss output tensor should be a [1, 1] tensor");
+	CHECK_OR_RETURN_STATUS(logits->ndims == 2 && logits->dims[0] == targets->dims[0] && logits->dims[1] == targets->dims[1], TENSOR_ERR_SHAPE, "logits tensor should have 2 dims and dim[0] must be the number of label: %zu and the dim[1] should be equal to the number of classes: %zu", targets->dims[0], targets->dims[1]);
+	if (probabilities_saved != NULL) {
+		for (size_t i = 0; i < probabilities_saved->ndims; i++) {
+			CHECK_OR_RETURN_STATUS(probabilities_saved->strides[i] != 0, TENSOR_ERR_LAYOUT, "tensor probabilities_saved is an extended view, cannot wirte to a view");
+		}
+		CHECK_OR_RETURN_STATUS(probabilities_saved->ndims == 2 && probabilities_saved->dims[0] == targets->dims[0] && probabilities_saved->dims[1] == targets->dims[1], TENSOR_ERR_SHAPE, "to save the probabilities, probabilities_saved tensor should have 2 dims and dim[0] must be the number of label: %zu and the dim[1] should be equal to the number of classes: %zu", targets->dims[0], targets->dims[1]);
+	}
+
+	// check target probabilities per row adding to one
+	size_t n_labels = targets->dims[0];
+	size_t n_classes = targets->dims[1];
+	for (size_t i = 0; i < n_labels; i++) {
+		float sum = 0.0f;
+		for (size_t j = 0; j < n_classes; j++) {
+			CHECK_OR_RETURN_STATUS(targets->data_ptr[i * targets->strides[0] + j * targets->strides[1]] >= 0.0f, TENSOR_ERR_ARGUMENT, "targets tensor probabilities cannot be negative values, row %zu column %zu value is %f", i, j, targets->data_ptr[i * targets->strides[0] + j * targets->strides[1]]);
+			sum += targets->data_ptr[i * targets->strides[0] + j * targets->strides[1]];
+		}
+		CHECK_OR_RETURN_STATUS(fabsf(sum - 1.0f) <= 1e-4f, TENSOR_ERR_ARGUMENT, "targets tensor row %zu sums to %g, expected 1 (within 1e-4)", i, sum);
+	}
+
+	double log_loss = 0.0;
+	for (size_t i = 0; i < n_labels; i++) {
+		float sum = 0.0f;
+		float log_sum_exp = 0.0f;
+		float max = logits->data_ptr[i * logits->strides[0] + 0 * logits->strides[1]];
+		for (size_t j = 1; j < n_classes; j++) {
+			max = logits->data_ptr[i * logits->strides[0] + j * logits->strides[1]] > max ? logits->data_ptr[i * logits->strides[0] + j * logits->strides[1]] : max;
+		}
+		for (size_t j = 0; j < n_classes; j++) {
+			sum += expf(logits->data_ptr[i * logits->strides[0] + j * logits->strides[1]] - max);
+		}
+		log_sum_exp = logf(sum);
+		if (probabilities_saved) {
+			for (size_t j = 0; j < n_classes; j++) {
+				probabilities_saved->data_ptr[i * probabilities_saved->strides[0] + j * probabilities_saved->strides[1]] = expf(logits->data_ptr[i * logits->strides[0] + j * logits->strides[1]] - max) / sum;
+			}
+		}
+		for (size_t j = 0; j < n_classes; j++) {
+			log_loss += -((targets->data_ptr[i * targets->strides[0] + j * targets->strides[1]]) * ((logits->data_ptr[i * logits->strides[0] + j * logits->strides[1]] - max) - log_sum_exp));
+		}
+	}
+	loss_out->data_ptr[0] = log_loss / (float)n_labels;
 	return TENSOR_OK;
 }
 
