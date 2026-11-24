@@ -28,8 +28,8 @@ static bool is_tensor_contiguous(const size_t ndims, const size_t *dims, const s
 static void row_softmax_statistics(const float *row, size_t length, size_t stride, float *max_out, float *sum_out);
 /* writes p = exp(x - max) / sum for each element of the row */
 static void row_write_probabilities(const float *row, size_t length, size_t stride, float max, float sum, float *probabilities_row, size_t probabilities_stride);
-/* the soft-target loss for one row: -sum of target * (logit - log_sum_exp) */
-static double row_soft_cross_entropy(const float *logits_row, size_t logits_stride, const float *targets_row, size_t targets_stride, size_t length, float log_sum_exp);
+/* the soft-target loss for one row: -sum of target * (logit - max - log_sum_exp) */
+static double row_soft_cross_entropy(const float *logits_row, size_t logits_stride, const float *targets_row, size_t targets_stride, size_t length, float max, float sum);
 
 // odometer extraction - one computes the index other advances the index
 static size_t index_to_offset(const size_t ndims, const size_t *strides, const size_t *idx);
@@ -1514,13 +1514,37 @@ static bool is_tensor_contiguous(const size_t ndims, const size_t *dims, const s
 }
 
 /* the max and the sum of exp(x - max) over one row: everything softmax and log-sum-exp need */
-static void row_softmax_statistics(const float *row, size_t length, size_t stride, float *max_out, float *sum_out);
+static void row_softmax_statistics(const float *row, size_t length, size_t stride, float *max_out, float *sum_out) {
+	float max = row[0];
+	float sum = row[0];
+	for (size_t j = 1; j < length; j++) {
+		if (max > row[j * stride]) {
+			sum += expf(row[j * stride] - max);
+		} else {
+			sum = sum * expf(max - row[j * stride]) + 1;
+			max = row[j * stride];
+		}
+	}
+	*max_out = max;
+	*sum_out = sum;
+}
 
 /* writes p = exp(x - max) / sum for each element of the row */
-static void row_write_probabilities(const float *row, size_t length, size_t stride, float max, float sum, float *probabilities_row, size_t probabilities_stride);
+static void row_write_probabilities(const float *row, size_t length, size_t stride, float max, float sum, float *probabilities_row, size_t probabilities_stride) {
+	for (size_t j = 0; j < length; j++) {
+		probabilities_row[j * probabilities_stride] = expf(row[j * stride] - max) / sum;
+	}
+}
 
-/* the soft-target loss for one row: -sum of target * (logit - log_sum_exp) */
-static double row_soft_cross_entropy(const float *logits_row, size_t logits_stride, const float *targets_row, size_t targets_stride, size_t length, float log_sum_exp);
+/* the soft-target loss for one row: -sum of target * (logit - max - log_sum_exp) */
+static double row_soft_cross_entropy(const float *logits_row, size_t logits_stride, const float *targets_row, size_t targets_stride, size_t length, float max, float sum) {
+	double log_loss = 0.0;
+	float log_sum_exp = logf(sum);
+	for (size_t j = 0; j < length; j++) {
+		log_loss += -((targets_row[j * targets_stride]) * ((logits_row[j * logits_stride]) - max - log_sum_exp));
+	}
+	return log_loss;
+}
 
 /* ------------------------------------------------------------------------------------------------------------------------ */
 /* ------------------------------------------------------------------------------------------------------------------------ */
