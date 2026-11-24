@@ -24,6 +24,12 @@ static enum tensor_status compute_expanded_tensor_strides(const struct tensor *s
 static enum tensor_status compute_broadcast_shape(const size_t a_ndims, const size_t *a_dims, const size_t b_ndims, const size_t *b_dims, size_t *out_ndims, size_t *out_dims);
 static enum tensor_status compute_expanded_strides(const size_t src_ndims, const size_t *src_dims, const size_t *src_strides, const size_t target_ndims, const size_t *target_dims, size_t *strides_out);
 static bool is_tensor_contiguous(const size_t ndims, const size_t *dims, const size_t *strides);
+/* the max and the sum of exp(x - max) over one row: everything softmax and log-sum-exp need */
+static void row_softmax_statistics(const float *row, size_t length, size_t stride, float *max_out, float *sum_out);
+/* writes p = exp(x - max) / sum for each element of the row */
+static void row_write_probabilities(const float *row, size_t length, size_t stride, float max, float sum, float *probabilities_row, size_t probabilities_stride);
+/* the soft-target loss for one row: -sum of target * (logit - log_sum_exp) */
+static double row_soft_cross_entropy(const float *logits_row, size_t logits_stride, const float *targets_row, size_t targets_stride, size_t length, float log_sum_exp);
 
 // odometer extraction - one computes the index other advances the index
 static size_t index_to_offset(const size_t ndims, const size_t *strides, const size_t *idx);
@@ -1240,7 +1246,7 @@ enum tensor_status tensor_mse_backward_add_to(const struct tensor *input, const 
 // this accepts hard labels - [indices of the proper lables]
 // assumes the class axis in 1 - if not use tensor_permutation and tensor_clone to make a new contiguous tensor
 // so the intended shape of the logit tensor is 2D
-enum tensor_status tensor_softmax_cross_entropy_hard_labels(const struct tensor *logits, const size_t *labels, const size_t n_labels, const size_t n_classes, struct tensor *loss_out, struct tensor *probabilities_saved) {
+enum tensor_status tensor_softmax_cross_entropy_hard_labels(const struct tensor *logits, const size_t n_labels, const size_t n_classes, const size_t *labels, struct tensor *loss_out, struct tensor *probabilities_saved) {
 	CHECK_OR_RETURN_STATUS(logits != NULL, TENSOR_ERR_ARGUMENT, "tensor with logit inputs set to NULL");
 	CHECK_OR_RETURN_STATUS(n_labels > 0, TENSOR_ERR_ARGUMENT, "number of labels set zero");
 	CHECK_OR_RETURN_STATUS(n_classes > 0, TENSOR_ERR_ARGUMENT, "number of classes set zero");
@@ -1283,9 +1289,39 @@ enum tensor_status tensor_softmax_cross_entropy_hard_labels(const struct tensor 
 	return TENSOR_OK;
 }
 
+// this assumes the mean reduction from it's respective forward function
+enum tensor_status tensor_softmax_cross_entropy_hard_labels_backward_add_to(const struct tensor *probabilities_saved, const size_t n_labels, const size_t n_classes, const size_t *labels, const struct tensor *grad_out, struct tensor *grad_in) {
+	CHECK_OR_RETURN_STATUS(probabilities_saved != NULL, TENSOR_ERR_ARGUMENT, "tensor with saved probabilities set to NULL");
+	CHECK_OR_RETURN_STATUS(n_labels > 0, TENSOR_ERR_ARGUMENT, "number of labels set zero");
+	CHECK_OR_RETURN_STATUS(n_classes > 0, TENSOR_ERR_ARGUMENT, "number of classes set zero");
+	CHECK_OR_RETURN_STATUS(labels != NULL, TENSOR_ERR_ARGUMENT, "tensor with saved target values set to NULL");
+	CHECK_OR_RETURN_STATUS(grad_out != NULL, TENSOR_ERR_ARGUMENT, "tensor with gradients of the output set to NULL");
+	CHECK_OR_RETURN_STATUS(grad_in != NULL, TENSOR_ERR_ARGUMENT, "tensor with gradients of the input set to NULL");
+	CHECK_OR_RETURN_STATUS(grad_out->ndims == 2 && grad_out->dims[0] == 1 && grad_out->dims[1] == 1, TENSOR_ERR_SHAPE, "tensor with gradients of the output must be a tensor with shape [1, 1]");
+
+	for (size_t i = 0; i < grad_in->ndims; i++) {
+		CHECK_OR_RETURN_STATUS(grad_in->strides[i] != 0, TENSOR_ERR_LAYOUT, "tensor to write the gradient of the inputs is an expanded view, cannot write to a view");
+	}
+	CHECK_OR_RETURN_STATUS(probabilities_saved->ndims == 2 && probabilities_saved->dims[0] == n_labels && probabilities_saved->dims[1] == n_classes, TENSOR_ERR_SHAPE, "tensor with the saved probabilities should have 2 dims and dim[0] must be the number of label: %zu and the dim[1] should be equal to the number of classes: %zu", n_labels, n_classes);
+	CHECK_OR_RETURN_STATUS(grad_in->ndims == 2 && grad_in->dims[0] == n_labels && grad_in->dims[1] == n_classes, TENSOR_ERR_SHAPE, "tensor to record the gradients of the input should have 2 dims and dim[0] must be the number of label: %zu and the dim[1] should be equal to the number of classes: %zu", n_labels, n_classes);
+
+	for (size_t i = 0; i < n_labels; i++) {
+		CHECK_OR_RETURN_STATUS(labels[i] < n_classes, TENSOR_ERR_ARGUMENT, "each label must belong to a class, label at %zu is expected to be less than %zu, got %zu", i, n_classes, labels[i]);
+	}
+
+	float scale = grad_out->data_ptr[0] / (float)n_labels;
+	for (size_t i = 0; i < n_labels; i++) {
+		for (size_t j = 0; j < n_classes; j++) {
+			grad_in->data_ptr[i * grad_in->strides[0] + j * grad_in->strides[1]] += scale * (probabilities_saved->data_ptr[i * probabilities_saved->strides[0] + j * probabilities_saved->strides[1]] - (j == labels[i] ? 1.0f : 0.0f));
+		}
+	}
+	return TENSOR_OK;
+}
+
 // this accepts soft labels - [N, C] tensor - N -> number of labels, and C -> number of classes
 // assumes the class axis in 1 - if not use tensor_permutation and tensor_clone to make a new contiguous tensor
 // so the intended shape of the logit tensor is 2D
+// only provided reduction is the mean reduction method no other option to change it is given here
 enum tensor_status tensor_softmax_cross_entropy_soft_labels(const struct tensor *logits, const struct tensor *targets, struct tensor *loss_out, struct tensor *probabilities_saved) {
 	CHECK_OR_RETURN_STATUS(logits != NULL, TENSOR_ERR_ARGUMENT, "tensor with logit inputs set to NULL");
 	CHECK_OR_RETURN_STATUS(targets != NULL, TENSOR_ERR_ARGUMENT, "tensor with logit inputs set to NULL");
@@ -1295,7 +1331,7 @@ enum tensor_status tensor_softmax_cross_entropy_soft_labels(const struct tensor 
 	CHECK_OR_RETURN_STATUS(logits->ndims == 2 && logits->dims[0] == targets->dims[0] && logits->dims[1] == targets->dims[1], TENSOR_ERR_SHAPE, "logits tensor should have 2 dims and dim[0] must be the number of label: %zu and the dim[1] should be equal to the number of classes: %zu", targets->dims[0], targets->dims[1]);
 	if (probabilities_saved != NULL) {
 		for (size_t i = 0; i < probabilities_saved->ndims; i++) {
-			CHECK_OR_RETURN_STATUS(probabilities_saved->strides[i] != 0, TENSOR_ERR_LAYOUT, "tensor probabilities_saved is an extended view, cannot wirte to a view");
+			CHECK_OR_RETURN_STATUS(probabilities_saved->strides[i] != 0, TENSOR_ERR_LAYOUT, "tensor probabilities_saved is an expanded view, cannot write to a view");
 		}
 		CHECK_OR_RETURN_STATUS(probabilities_saved->ndims == 2 && probabilities_saved->dims[0] == targets->dims[0] && probabilities_saved->dims[1] == targets->dims[1], TENSOR_ERR_SHAPE, "to save the probabilities, probabilities_saved tensor should have 2 dims and dim[0] must be the number of label: %zu and the dim[1] should be equal to the number of classes: %zu", targets->dims[0], targets->dims[1]);
 	}
@@ -1334,6 +1370,41 @@ enum tensor_status tensor_softmax_cross_entropy_soft_labels(const struct tensor 
 		}
 	}
 	loss_out->data_ptr[0] = log_loss / (float)n_labels;
+	return TENSOR_OK;
+}
+
+// this assumes the normalized probabilities, and mean reduction from it's respective forward function
+enum tensor_status tensor_softmax_cross_entropy_soft_labels_backward_add_to(const struct tensor *probabilities_saved, const struct tensor *targets, const struct tensor *grad_out, struct tensor *grad_in) {
+	CHECK_OR_RETURN_STATUS(probabilities_saved != NULL, TENSOR_ERR_ARGUMENT, "tensor with saved probabilities set to NULL");
+	CHECK_OR_RETURN_STATUS(targets != NULL, TENSOR_ERR_ARGUMENT, "tensor with saved target values set to NULL");
+	CHECK_OR_RETURN_STATUS(grad_out != NULL, TENSOR_ERR_ARGUMENT, "tensor with gradients of the output set to NULL");
+	CHECK_OR_RETURN_STATUS(grad_in != NULL, TENSOR_ERR_ARGUMENT, "tensor with gradients of the input set to NULL");
+	CHECK_OR_RETURN_STATUS(targets->ndims == 2, TENSOR_ERR_SHAPE, "tensor with target soft distributions must be a 2D tensor");
+	CHECK_OR_RETURN_STATUS(grad_out->ndims == 2 && grad_out->dims[0] == 1 && grad_out->dims[1] == 1, TENSOR_ERR_SHAPE, "tensor with gradients of the output must be a tensor with shape [1, 1]");
+
+	for (size_t i = 0; i < grad_in->ndims; i++) {
+		CHECK_OR_RETURN_STATUS(grad_in->strides[i] != 0, TENSOR_ERR_LAYOUT, "tensor to write the gradient of the inputs is an extended view, cannot wirte to a view");
+	}
+	CHECK_OR_RETURN_STATUS(probabilities_saved->ndims == 2 && probabilities_saved->dims[0] == targets->dims[0] && probabilities_saved->dims[1] == targets->dims[1], TENSOR_ERR_SHAPE, "tensor with the saved probabilities should have 2 dims and dim[0] must be the number of label: %zu and the dim[1] should be equal to the number of classes: %zu", targets->dims[0], targets->dims[1]);
+	CHECK_OR_RETURN_STATUS(grad_in->ndims == 2 && grad_in->dims[0] == targets->dims[0] && grad_in->dims[1] == targets->dims[1], TENSOR_ERR_SHAPE, "tensor to record the gradients of the input should have 2 dims and dim[0] must be the number of label: %zu and the dim[1] should be equal to the number of classes: %zu", targets->dims[0], targets->dims[1]);
+
+	size_t n_labels = targets->dims[0];
+	size_t n_classes = targets->dims[1];
+	for (size_t i = 0; i < n_labels; i++) {
+		float sum = 0.0f;
+		for (size_t j = 0; j < n_classes; j++) {
+			CHECK_OR_RETURN_STATUS(targets->data_ptr[i * targets->strides[0] + j * targets->strides[1]] >= 0.0f, TENSOR_ERR_ARGUMENT, "targets tensor probabilities cannot be negative values, row %zu column %zu value is %f", i, j, targets->data_ptr[i * targets->strides[0] + j * targets->strides[1]]);
+			sum += targets->data_ptr[i * targets->strides[0] + j * targets->strides[1]];
+		}
+		CHECK_OR_RETURN_STATUS(fabsf(sum - 1.0f) <= 1e-4f, TENSOR_ERR_ARGUMENT, "targets tensor row %zu sums to %g, expected 1 (within 1e-4)", i, sum);
+	}
+
+	float scale = grad_out->data_ptr[0] / (float)n_labels;
+	for (size_t i = 0; i < n_labels; i++) {
+		for (size_t j = 0; j < n_classes; j++) {
+			grad_in->data_ptr[i * grad_in->strides[0] + j * grad_in->strides[1]] += scale * (probabilities_saved->data_ptr[i * probabilities_saved->strides[0] + j * probabilities_saved->strides[1]] - targets->data_ptr[i * targets->strides[0] + j * targets->strides[1]]);
+		}
+	}
 	return TENSOR_OK;
 }
 
@@ -1441,6 +1512,15 @@ static bool is_tensor_contiguous(const size_t ndims, const size_t *dims, const s
 	}
 	return is_contiguous;
 }
+
+/* the max and the sum of exp(x - max) over one row: everything softmax and log-sum-exp need */
+static void row_softmax_statistics(const float *row, size_t length, size_t stride, float *max_out, float *sum_out);
+
+/* writes p = exp(x - max) / sum for each element of the row */
+static void row_write_probabilities(const float *row, size_t length, size_t stride, float max, float sum, float *probabilities_row, size_t probabilities_stride);
+
+/* the soft-target loss for one row: -sum of target * (logit - log_sum_exp) */
+static double row_soft_cross_entropy(const float *logits_row, size_t logits_stride, const float *targets_row, size_t targets_stride, size_t length, float log_sum_exp);
 
 /* ------------------------------------------------------------------------------------------------------------------------ */
 /* ------------------------------------------------------------------------------------------------------------------------ */

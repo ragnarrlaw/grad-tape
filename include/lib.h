@@ -116,11 +116,11 @@ struct tensor *tensor_init_rand_kaiming_uniform(struct rand_state *rs, size_t nd
 struct tensor *tensor_init_rand_kaiming_normal(struct rand_state *rs, size_t ndims, const size_t *dims);
 struct tensor *tensor_init_rand_glorot_uniform(struct rand_state *rs, size_t ndims, const size_t *dims);
 struct tensor *tensor_init_rand_glorot_normal(struct rand_state *rs, size_t ndims, const size_t *dims);
-enum tensor_status tensor_fill_in_place(struct tensor *t, float value);
 struct tensor *tensor_clone(const struct tensor *src);
 struct tensor *tensor_copy(const struct tensor *src);
-enum tensor_status tensor_copy_to(const struct tensor *src, struct tensor *dst);
 struct tensor *tensor_wrap(float *block, size_t n_elements, size_t size, size_t ndims, size_t *dims, size_t *strides);
+enum tensor_status tensor_fill_in_place(struct tensor *t, float value);
+enum tensor_status tensor_copy_to(const struct tensor *src, struct tensor *dst);
 void tensor_free(struct tensor *t);
 
 enum tensor_status tensor_add(const struct tensor *a, const struct tensor *b, struct tensor *out);
@@ -160,8 +160,11 @@ enum tensor_status tensor_tanh(const struct tensor *src, struct tensor *out);
 enum tensor_status tensor_tanh_backward_add_to(const struct tensor *output, const struct tensor *grad_out, struct tensor *grad_in); // grad_out means the gradient coming in, the grad_in means what we calculate to send back
 enum tensor_status tensor_mse(const struct tensor *pred, const struct tensor *target, struct tensor *loss_out);
 enum tensor_status tensor_mse_backward_add_to(const struct tensor *input, const struct tensor *target, const struct tensor *grad_out, struct tensor *grad_in);
-enum tensor_status tensor_softmax_cross_entropy_hard_labels(const struct tensor *logits, const size_t *labels, const size_t n_labels, const size_t n_classes, struct tensor *loss_out, struct tensor *probabilities_saved);
+enum tensor_status tensor_softmax_cross_entropy_hard_labels(const struct tensor *logits, const size_t n_labels, const size_t n_classes, const size_t *labels, struct tensor *loss_out, struct tensor *probabilities_saved);
+enum tensor_status tensor_softmax_cross_entropy_hard_labels_backward_add_to(const struct tensor *probabilities_saved, const size_t n_labels, const size_t n_classes, const size_t *labels, const struct tensor *grad_out, struct tensor *grad_in);
 enum tensor_status tensor_softmax_cross_entropy_soft_labels(const struct tensor *logits, const struct tensor *targets, struct tensor *loss_out, struct tensor *probabilities_saved);
+enum tensor_status tensor_softmax_cross_entropy_soft_labels_backward_add_to(const struct tensor *probabilities_saved, const struct tensor *targets, const struct tensor *grad_out, struct tensor *grad_in);
+
 enum tensor_status tensor_argmax_along_last_axis(struct tensor *src, struct tensor *indices_out, size_t n_rows);
 enum tensor_status tensor_sgd_update(struct tensor *param, struct tensor *grad, float learning_rate);
 
