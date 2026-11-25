@@ -76,7 +76,7 @@ void tensor_error_handler_print(const struct tensor_error *error);
 const char *tensor_status_name(enum tensor_status status);
 
 struct tape *tape_init(size_t capacity);
-void tape_add_node(struct tape *t, struct node *n);
+enum tensor_status tape_add_node(struct tape *t, struct node *n);
 void tape_reset(struct tape *t);
 void tape_free(struct tape *t);
 enum tensor_status tape_backward(struct tape *t, struct node *loss);

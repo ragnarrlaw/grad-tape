@@ -1,8 +1,10 @@
-#include "lib.h"
 #include "internal.h"
+#include "lib.h"
+#include <stddef.h>
+#include <stdlib.h>
 
 struct tape *tape_init(size_t capacity) {
-	CHECK_OR_RETURN_NULL(capacity >= 0, TENSOR_ERR_ARGUMENT, "capacity of the tape should be greater than zero");
+	CHECK_OR_RETURN_NULL(capacity > 0, TENSOR_ERR_ARGUMENT, "capacity of the tape should be greater than zero");
 	struct tape *t = (struct tape *)calloc(1, sizeof(struct tape));
 	CHECK_OR_GOTO(t != NULL, cleanup, TENSOR_ERR_ALLOC, "tape of size %zu bytes cannot be allocated, memory allocation failed", sizeof(struct tape));
 	t->list = (struct node **)calloc(capacity, sizeof(struct node *));
@@ -10,27 +12,28 @@ struct tape *tape_init(size_t capacity) {
 	t->capacity = capacity;
 	t->length = 0;
 	return t;
+
 cleanup:
 	free(t->list);
 	free(t);
 	return NULL;
 }
 
-void tape_add_node(struct tape *t, struct node *n) {
-	CHECK_OR_RETURN(t != NULL, TENSOR_ERR_ARGUMENT, "tape is set to NULL");
-	CHECK_OR_RETURN(n != NULL, TENSOR_ERR_ARGUMENT, "node to be added is set to NULL");
-	if (t->length == t->capacity) {
+enum tensor_status tape_add_node(struct tape *t, struct node *n) {
+	CHECK_OR_RETURN_STATUS(t != NULL, TENSOR_ERR_ARGUMENT, "tape is set to NULL");
+	CHECK_OR_RETURN_STATUS(n != NULL, TENSOR_ERR_ARGUMENT, "node to be added is set to NULL");
+	if (t->length == t->capacity - 1) {
 		size_t new_cap = (t->capacity * 2);
 		struct node **list = realloc(t->list, sizeof(struct node *) * new_cap);
-		CHECK_OR_GOTO(list != NULL, cleanup, TENSOR_ERR_ALLOC, "tape cannot be extended, memory allocation failed for allocating, %zu bytes", sizeof(struct node *) * new_cap);
+		if (list == NULL) {
+			tape_free(t);
+			SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_ALLOC, "tape cannot be extended, memory allocation failed for allocating, %zu bytes", sizeof(struct node *) * new_cap);
+		}
 		t->capacity = new_cap;
 		t->list = list;
 	}
 	t->list[t->length++] = n;
-
-cleanup:
-	tape_free(t);
-	return;
+	return TENSOR_OK;
 }
 
 void tape_free(struct tape *t) {
@@ -44,8 +47,15 @@ void tape_free(struct tape *t) {
 	free(t);
 }
 
-/* TODO: frees every node recorded on it - else zero out arena style for intermediate values, keeps capacity: call once per step */
-void tape_reset(struct tape *t);
+/* will free every node on it */
+void tape_reset(struct tape *t) {
+	if (t == NULL || t->list == NULL) {
+		return;
+	}
+	for (; t->length-- > 0;) {
+		node_free(t->list[t->length]);
+	}
+}
 
 struct node *node_init(void) {
 	struct node *n = (struct node *)calloc(1, sizeof(struct node));
@@ -58,14 +68,14 @@ void node_free(struct node *n) {
 		return;
 	}
 	tensor_free(n->value);
-	tensor_free(n->gradient);
+	if (n->gradient) {
+		tensor_free(n->gradient);
+	}
+	if (n->saved) {
+		tensor_free(n->saved);
+	}
 	free(n);
 }
-
-/* TODO: Leaves: nodes with no inputs. Each one takes ownership of the tensor it is given. */
-struct node *node_init_param(struct tensor *value);
-
-struct node *node_init_input(struct tape *t, struct tensor *value);
 
 const struct tensor *node_values(const struct node *n) {
 	CHECK_OR_RETURN_NULL(n != NULL, TENSOR_ERR_ARGUMENT, "node set to NULL");
@@ -80,6 +90,51 @@ const struct tensor *node_gradients(const struct node *n) {
 bool node_requires_gradients(const struct node *n) {
 	CHECK_OR_RETURN_NULL(n != NULL, TENSOR_ERR_ARGUMENT, "node set to NULL");
 	return n->requires_grad;
+}
+
+/* TODO: Leaves: nodes with no inputs. Each one takes ownership of the tensor it is given. */
+struct node *node_init_param(struct tensor *value) {
+	CHECK_OR_RETURN_NULL(value != NULL, TENSOR_ERR_ARGUMENT, "input tensor value is set to NULL");
+
+	struct tensor *grads = tensor_init_zero(value->ndims, value->dims);
+	if (grads == NULL) {
+		return NULL;
+	}
+
+	struct node *n = node_init();
+	if (n == NULL) {
+		return NULL;
+	}
+	n->value = value;
+	n->requires_grad = true;
+	n->input_count = 0;
+	n->gradient = grads;
+	n->saved = NULL;
+	n->op = NODE_OP_LEAF;
+	return n;
+}
+
+struct node *node_init_input(struct tape *t, struct tensor *value) {
+	CHECK_OR_RETURN_NULL(t != NULL, TENSOR_ERR_ARGUMENT, "tape is set to NULL");
+	CHECK_OR_RETURN_NULL(value != NULL, TENSOR_ERR_ARGUMENT, "input tensor value is set to NULL");
+
+	struct node *n = node_init();
+	if (n == NULL) {
+		return NULL;
+	}
+
+	if (tape_add_node(t, n) != TENSOR_OK) {
+		free(n);
+		return NULL;
+	}
+
+	n->value = value;
+	n->requires_grad = false;
+	n->input_count = 0;
+	n->gradient = NULL;
+	n->saved = NULL;
+	n->op = NODE_OP_LEAF;
+	return n;
 }
 
 /* TODO: Operations: each computes its output, records a node on the tape, and returns it (NULL on error) */
