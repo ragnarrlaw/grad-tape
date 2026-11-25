@@ -1613,6 +1613,7 @@ static size_t index_to_offset(const size_t ndims, const size_t *strides, const s
 	return tmp;
 }
 
+// a tensor is contiguous if a flat loop (data_ptr[0], data_ptr[1], ..., data_ptr[n - 1]) visits the exact same elements in the exact same order as your strided odometer (index_advance + index_to_offset)
 static bool is_tensor_contiguous(const size_t ndims, const size_t *dims, const size_t *strides) {
 	size_t expected_stride = 1;
 	for (size_t i = ndims; i-- > 0;) {

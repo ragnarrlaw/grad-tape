@@ -77,14 +77,14 @@ cleanup:
 
 struct storage *storage_retain(struct storage *s) {
 	INTERNAL_ASSERT(s != NULL, "storage pointer is set to NULL");
-	atomic_fetch_add(&s->refs, 1);
+	atomic_fetch_add_explicit(&s->refs, 1, memory_order_relaxed);
 	return s;
 }
 
 void storage_release(struct storage *s) {
-	if (!s)
+	if (s == NULL)
 		return;
-	int prev = atomic_fetch_sub(&s->refs, 1);
+	int prev = atomic_fetch_sub_explicit(&s->refs, 1, memory_order_acq_rel);
 	INTERNAL_ASSERT(prev >= 1, "use-after-free detected, storage release called on already freed up memory");
 	if (prev == 1) {
 		s->dealloc_fn(s->block_ptr);
