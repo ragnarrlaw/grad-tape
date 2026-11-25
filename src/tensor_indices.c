@@ -26,6 +26,7 @@ struct tensor_indices *tensor_indices_init(size_t ndims, const size_t *dims) {
 	CHECK_OR_GOTO(t_i != NULL, cleanup, TENSOR_ERR_ALLOC, "cannot allocate memory for a new tensor indices of size %zu", sizeof(struct tensor_indices));
 	t_i->n_elements = total_elements;
 	t_i->ndims = ndims;
+	t_i->data_ptr = data_ptr;
 	memcpy(t_i->dims, dims, sizeof(size_t) * ndims);
 	return t_i;
 
