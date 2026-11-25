@@ -1,12 +1,13 @@
 #include "internal.h"
 #include "lib.h"
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdio.h>
 
 static _Thread_local struct tensor_error last_error;
 static tensor_error_handler_fn error_handler = NULL;
 
-void tensor_error_report(enum tensor_status status, const char *file, int line, const char *func, const char *fmt, ...) {
+void tensor_error_report(enum tensor_status status, const char *file, size_t line, const char *func, const char *fmt, ...) {
 	last_error.status = status;
 	last_error.file = file;
 	last_error.line = line;

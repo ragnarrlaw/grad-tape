@@ -46,10 +46,10 @@ struct tensor_indices {
 	size_t dims[MAX_DIMS];
 };
 
-void tensor_error_report(enum tensor_status, const char *file, int line, const char *func, const char *fmt, ...) __attribute__((format(printf, 5, 6)));
+void tensor_error_report(enum tensor_status, const char *file, size_t line, const char *func, const char *fmt, ...) __attribute__((format(printf, 5, 6)));
 
 enum node_operation {
-	NODE_OP_LEAF = 0, // for nodes with no parents
+	NODE_OP_LEAF = 0, // for any node without parents
 	NODE_OP_ADD,
 	NODE_OP_MATMUL,
 	NODE_OP_SUB,

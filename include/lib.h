@@ -91,7 +91,8 @@ bool node_requires_gradients(const struct node *n);
 struct node *node_op_matmul(struct tape *t, struct node *a, struct node *b);
 struct node *node_op_add(struct tape *t, struct node *a, struct node *b);
 struct node *node_op_relu(struct tape *t, struct node *x);
-struct node *node_op_softmax_cross_entropy(struct tape *t, struct node *logits, struct node *labels);
+struct node *node_op_softmax_cross_entropy_hard_labels(struct tape *t, struct node *logits, size_t n_labels, size_t *labels);
+struct node *node_op_softmax_cross_entropy_soft_labels(struct tape *t, struct node *logits, struct tensor *soft_labels);
 struct node *node_op_mse(struct tape *t, struct node *y_hat, struct node *y); // y_hat is the prediction
 enum tensor_status node_zero_grad(struct node *param);
 enum tensor_status node_sgd_step(struct node *param, float learning_rate);
@@ -127,7 +128,7 @@ struct tensor *tensor_init_rand_glorot_uniform(struct rand_state *rs, size_t ndi
 struct tensor *tensor_init_rand_glorot_normal(struct rand_state *rs, size_t ndims, const size_t *dims);
 struct tensor *tensor_clone(const struct tensor *src);
 struct tensor *tensor_copy(const struct tensor *src);
-struct tensor *tensor_wrap(float *block, size_t n_elements, size_t size, size_t ndims, size_t *dims, size_t *strides);
+struct tensor *tensor_wrap(float *block, size_t n_elements, size_t size, size_t ndims, const size_t *dims, const size_t *strides);
 enum tensor_status tensor_fill_in_place(struct tensor *t, float value);
 enum tensor_status tensor_copy_to(const struct tensor *src, struct tensor *dst);
 void tensor_free(struct tensor *t);

@@ -283,6 +283,9 @@ enum tensor_status tensor_copy_to(const struct tensor *src, struct tensor *dst) 
 	for (size_t i = src->ndims; i-- > 0;) {
 		CHECK_OR_RETURN_STATUS(src->dims[i] == dst->dims[i], TENSOR_ERR_SHAPE, "source and destination have different values for %zu dimension, source dim: %zu, destination dim: %zu", i + 1, src->dims[i], dst->dims[i]);
 	}
+	for (size_t i = 0; i < dst->ndims; i++) {
+		CHECK_OR_RETURN_STATUS(dst->strides[i] != 0, TENSOR_ERR_LAYOUT, "destination tensor is an expanded view, cannot write to a view");
+	}
 	size_t counter[MAX_DIMS] = {0}; // src and dst have the same dimensions
 	size_t src_offset = 0;
 	size_t dst_offset = 0;
@@ -310,28 +313,39 @@ enum tensor_status tensor_copy_to(const struct tensor *src, struct tensor *dst) 
 	return TENSOR_OK;
 }
 
-struct tensor *tensor_wrap(float *block, size_t n_elements, size_t size, size_t ndims, size_t *dims, size_t *strides) {
-	CHECK_OR_RETURN_NULL(block != NULL, TENSOR_ERR_ARGUMENT, "memory block to wrap is set to NULL");
-	CHECK_OR_RETURN_NULL(size > 0, TENSOR_ERR_ARGUMENT, "size of the memory block must be greater than zero");
-	CHECK_OR_RETURN_NULL(ndims >= 2 && ndims <= MAX_DIMS, TENSOR_ERR_ARGUMENT, "number of dimensions cannot be less than 2 greater than 8");
-	CHECK_OR_RETURN_NULL(dims != NULL, TENSOR_ERR_ARGUMENT, "dimensions array set to NULL");
-
-	struct storage *s = NULL;
-	struct tensor *t = NULL;
-
-	s = storage_wrap(block, n_elements, size);
-	if (!s) {
-		goto cleanup;
+struct tensor *tensor_wrap(float *block, size_t n_elements, size_t size, size_t ndims, const size_t *dims, const size_t *strides) {
+	size_t total_elements = 0;
+	if (calculate_total_elements(ndims, dims, &total_elements) != TENSOR_OK) {
+		return NULL;
 	}
 
-	t = (struct tensor *)calloc(1, sizeof(struct tensor));
-	CHECK_OR_GOTO(t != NULL, cleanup, TENSOR_ERR_ALLOC, "cannot wrap the tensor, new tensor allocation failed, cannot allocate %zu bytes", sizeof(struct tensor));
+	if (strides == NULL) {
+		CHECK_OR_RETURN_NULL(total_elements <= n_elements, TENSOR_ERR_LAYOUT, "wrapped buffer has %zu elements, but shape requires %zu", n_elements, total_elements);
+	} else {
+		size_t max_offset = 0;
+		for (size_t i = 0; i < ndims; i++) {
+			size_t span = dims[i] - 1;
+			CHECK_OR_RETURN_NULL(span == 0 || strides[i] <= (SIZE_MAX - max_offset) / span, TENSOR_ERR_OVERFLOW, "stride offset overflows size_t");
+			max_offset += span * strides[i];
+		}
+		CHECK_OR_RETURN_NULL(max_offset < n_elements, TENSOR_ERR_LAYOUT, "strided view exceeds wrapped buffer bounds (%zu >= %zu)", max_offset, n_elements);
+	}
+
+	struct storage *s = storage_wrap(block, n_elements, size);
+	if (s == NULL) {
+		return NULL;
+	}
+
+	struct tensor *t = (struct tensor *)calloc(1, sizeof(struct tensor));
+	if (t == NULL) {
+		storage_release(s);
+		SET_ERROR_AND_RETURN_VALUE(TENSOR_ERR_ALLOC, NULL, "cannot wrap the tensor, new tensor allocation failed, cannot allocate %zu bytes", sizeof(struct tensor));
+	}
+
 	t->st = s;
-	if (calculate_total_elements(ndims, dims, &t->n_elements) != TENSOR_OK) {
-		goto cleanup;
-	}
 	t->ndims = ndims;
 	t->data_ptr = s->block_ptr;
+	t->n_elements = total_elements;
 	memcpy(t->dims, dims, sizeof(size_t) * ndims);
 	if (!strides) {
 		calculate_strides(ndims, dims, t->strides);
@@ -341,15 +355,10 @@ struct tensor *tensor_wrap(float *block, size_t n_elements, size_t size, size_t 
 	bool is_contiguous = is_tensor_contiguous(t->ndims, t->dims, t->strides);
 	t->flags = FLAG_TENSOR_VIEW | (is_contiguous ? FLAG_TENSOR_CONTIGUOUS : 0);
 	return t;
-
-cleanup:
-	storage_release(s);
-	tensor_free(t);
-	return NULL;
 }
 
 void tensor_free(struct tensor *t) {
-	if (!t) {
+	if (t == NULL) {
 		return;
 	}
 	if (t->st) {
@@ -461,6 +470,10 @@ enum tensor_status tensor_binary_op(const struct tensor *a, const struct tensor 
 			return op_status;
 		}
 
+		for (size_t i = 0; i < out->ndims; i++) {
+			CHECK_OR_RETURN_STATUS(out->strides[i] != 0, TENSOR_ERR_LAYOUT, "output tensor is an expanded view, cannot write to a view");
+		}
+
 		CHECK_OR_RETURN_STATUS(broadcast_ndims == out->ndims, TENSOR_ERR_SHAPE, "operation cannot be performed, output tensor dimensions (%zu) don't match the result (%zu)", out->ndims, broadcast_ndims);
 		for (size_t i = broadcast_ndims; i-- > 0;) {
 			CHECK_OR_RETURN_STATUS(out->dims[i] == broadcast_dims[i], TENSOR_ERR_SHAPE, "operation cannot be performed, output tensor dimensions (%zu) at %zu place don't match the result dimensions (%zu) at %zu place", out->dims[i], i, broadcast_dims[i], i);
@@ -557,6 +570,9 @@ enum tensor_status tensor_scalar_op(const struct tensor *src, struct tensor *out
 
 	for (size_t i = src->ndims; i-- > 0;) {
 		CHECK_OR_RETURN_STATUS(src->dims[i] == out->dims[i], TENSOR_ERR_SHAPE, "source tensor and output tensor have different dimensions for %zu dimension, source: %zu and destination: %zu", i, src->dims[i], out->dims[i]);
+	}
+	for (size_t i = 0; i < out->ndims; i++) {
+		CHECK_OR_RETURN_STATUS(out->strides[i] != 0, TENSOR_ERR_LAYOUT, "output tensor is an expanded view, cannot write to a view");
 	}
 
 	size_t index[MAX_DIMS] = {0};
@@ -740,15 +756,24 @@ struct tensor *tensor_view(const struct tensor *src, size_t offset, const size_t
 	for (size_t i = ndims; i-- > 0;) {
 		CHECK_OR_RETURN_NULL(dims[i] != 0, TENSOR_ERR_SHAPE, "dimension %zu set to zero", i);
 	}
-	size_t nearest_cell_idx = (size_t)(src->data_ptr - src->st->block_ptr); // incase if the source is a view itself
-	size_t furthest_cell_idx = 0;											// the maximum index it can grow to
+
+	// this fixes the potential overflow errors, while adding the nearest cell and the furthest point checks
+	INTERNAL_ASSERT(src->data_ptr >= src->st->block_ptr, "source tensor data_ptr precedes storage block");
+	size_t nearest_cell_idx = (size_t)(src->data_ptr - src->st->block_ptr); // in case src is a view itself
+	INTERNAL_ASSERT(nearest_cell_idx < src->st->n_elements, "source tensor data_ptr is out of storage bounds");
+
+	CHECK_OR_RETURN_NULL(offset < src->st->n_elements - nearest_cell_idx, TENSOR_ERR_LAYOUT, "memory out of bounds reached, view cannot be created");
+
+	size_t start_idx = nearest_cell_idx + offset;
+	size_t remaining = (src->st->n_elements - 1) - start_idx;
 	for (size_t i = ndims; i-- > 0;) {
-		furthest_cell_idx += strides[i] * (dims[i] - 1);
+		size_t span = dims[i] - 1;
+		if (span == 0) {
+			continue;
+		}
+		CHECK_OR_RETURN_NULL(strides[i] <= remaining / span, TENSOR_ERR_LAYOUT, "memory out of bounds reached, view cannot be created");
+		remaining -= strides[i] * span;
 	}
-	// nearest_cell_idx + offset means the starting point
-	// furthest_cell_idx + (nearest_cell_idx + offset) means the ending point
-	CHECK_OR_RETURN_NULL((nearest_cell_idx + offset) < src->st->n_elements, TENSOR_ERR_LAYOUT, "memory out of bounds reached, view cannot be created");
-	CHECK_OR_RETURN_NULL((furthest_cell_idx + nearest_cell_idx + offset) < src->st->n_elements, TENSOR_ERR_LAYOUT, "memory out of bounds reached, view cannot be created");
 
 	size_t resulting_n_elements = 0;
 	enum tensor_status s = calculate_total_elements(ndims, dims, &resulting_n_elements);
@@ -764,12 +789,7 @@ struct tensor *tensor_view(const struct tensor *src, size_t offset, const size_t
 	t->n_elements = resulting_n_elements;
 	t->data_ptr = src->data_ptr + offset;
 	t->ndims = ndims;
-	struct storage *st = storage_retain(src->st);
-	if (!st) {
-		free(t);
-		return NULL;
-	}
-	t->st = st;
+	t->st = storage_retain(src->st);
 	memcpy(t->dims, dims, ndims * sizeof(size_t));
 	memcpy(t->strides, strides, ndims * sizeof(size_t));
 	t->flags = FLAG_TENSOR_VIEW | (is_contiguous ? FLAG_TENSOR_CONTIGUOUS : 0);
@@ -1022,7 +1042,9 @@ static enum tensor_status matmul_op(const struct tensor *a, const struct tensor 
 	CHECK_OR_RETURN_STATUS(b != NULL, TENSOR_ERR_ARGUMENT, "tensor 'b' set to NULL");
 	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "output tensor set to NULL");
 	CHECK_OR_RETURN_STATUS(a != out, TENSOR_ERR_ARGUMENT, "input tensor 'a' set to output tensor 'out'");
+	CHECK_OR_RETURN_STATUS(a->st != out->st, TENSOR_ERR_ARGUMENT, "input tensor 'a' and output tensor 'out', both share the same underlying storage, operation cannot be performed");
 	CHECK_OR_RETURN_STATUS(b != out, TENSOR_ERR_ARGUMENT, "input tensor 'b' set to output tensor 'out'");
+	CHECK_OR_RETURN_STATUS(b->st != out->st, TENSOR_ERR_ARGUMENT, "input tensor 'b' and output tensor 'out', both share the same underlying storage, operation cannot be performed");
 	CHECK_OR_RETURN_STATUS(a->ndims >= 2, TENSOR_ERR_SHAPE, "input tensor 'a' must have at least 2 dimensions");
 	CHECK_OR_RETURN_STATUS(b->ndims >= 2, TENSOR_ERR_SHAPE, "input tensor 'b' must have at least 2 dimensions");
 	CHECK_OR_RETURN_STATUS(out->ndims >= 2, TENSOR_ERR_SHAPE, "output tensor must have at least 2 dimensions");
@@ -1261,6 +1283,7 @@ enum tensor_status tensor_mse_backward_add_to(const struct tensor *input, const 
 // so the intended shape of the logit tensor is 2D
 enum tensor_status tensor_softmax_cross_entropy_hard_labels(const struct tensor *logits, const size_t n_labels, const size_t n_classes, const size_t *labels, struct tensor *loss_out, struct tensor *probabilities_saved) {
 	CHECK_OR_RETURN_STATUS(logits != NULL, TENSOR_ERR_ARGUMENT, "tensor with logit inputs set to NULL");
+	CHECK_OR_RETURN_STATUS(labels != NULL, TENSOR_ERR_ARGUMENT, "labels are set to NULL");
 	CHECK_OR_RETURN_STATUS(n_labels > 0, TENSOR_ERR_ARGUMENT, "number of labels set zero");
 	CHECK_OR_RETURN_STATUS(n_classes > 0, TENSOR_ERR_ARGUMENT, "number of classes set zero");
 	CHECK_OR_RETURN_STATUS(loss_out != NULL, TENSOR_ERR_ARGUMENT, "loss output tensor set to NULL");
@@ -1591,14 +1614,17 @@ static size_t index_to_offset(const size_t ndims, const size_t *strides, const s
 }
 
 static bool is_tensor_contiguous(const size_t ndims, const size_t *dims, const size_t *strides) {
-	bool is_contiguous = true && strides[ndims - 1] == 1;
-	for (size_t i = ndims; i-- > 1;) {
-		if (strides[i - 1] != dims[i] * strides[i]) {
-			is_contiguous = false;
-			break;
+	size_t expected_stride = 1;
+	for (size_t i = ndims; i-- > 0;) {
+		if (dims[i] == 1) {
+			continue;
 		}
+		if (strides[i] != expected_stride) {
+			return false;
+		}
+		expected_stride *= dims[i];
 	}
-	return is_contiguous;
+	return true;
 }
 
 /* the max and the sum of exp(x - max) over one row: everything softmax and log-sum-exp need - online softmax format */

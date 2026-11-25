@@ -73,9 +73,7 @@ uint32_t rng_next_u32(struct rand_state *r) {
 /* uniform float32 in [0,1). Avoid producing exact 1.0. */
 float rng_next_f32(struct rand_state *r) {
 	uint32_t u = rng_next_u32(r);
-	// -> convert using double to reduce rounding bias, then cast to float
-	double x = (double)u / 4294967296.0; // 2^32
-	return (float)x;
+	return (float)(u >> 8) * (1.0f / 16777216.0f); // 2^-24
 }
 
 /* uniform integer in [0, n) unbiased using rejection sampling. assumes 1 <= n <= 2^32. */
