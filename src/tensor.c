@@ -1,5 +1,6 @@
 #include "internal.h"
 #include "lib.h"
+#include <iso646.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -101,7 +102,7 @@ const size_t *tensor_strides(const struct tensor *t) {
 	return (const size_t *)t->strides;
 }
 
-enum tensor_status tensor_get_info(const struct tensor *t, struct tensor_info *out) {
+enum tensor_status tensor_info(const struct tensor *t, struct tensor_info *out) {
 	CHECK_OR_RETURN_STATUS(t != NULL, TENSOR_ERR_ARGUMENT, "tensor is set to NULL");
 	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "tensor info output is set to NULL");
 	out->ndims = t->ndims;
@@ -971,39 +972,39 @@ enum tensor_status tensor_sum_along_axis_and_add_to(const struct tensor *src, si
 	return TENSOR_OK;
 }
 
-struct tensor *tensor_permutate(const struct tensor *src, size_t n_dims, size_t permutated_dims_order[MAX_DIMS]) {
+struct tensor *tensor_permutate(const struct tensor *src, size_t n_dims, size_t axis_order[MAX_DIMS]) {
 	CHECK_OR_RETURN_NULL(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
-	CHECK_OR_RETURN_NULL(src->ndims == n_dims, TENSOR_ERR_ARGUMENT, "number of dimensions in the source tensor and n_dims of the permutated have difference values, source n_dims: %zu, n_dims: %zu", src->ndims, n_dims);
-	CHECK_OR_RETURN_NULL(permutated_dims_order != NULL, TENSOR_ERR_ARGUMENT, "permutated dimension order is set to NULL");
+	CHECK_OR_RETURN_NULL(src->ndims == n_dims, TENSOR_ERR_ARGUMENT, "number of dimensions in the source tensor and number of dimensions of the permutated have difference values, source dims: %zu, given dims: %zu", src->ndims, n_dims);
+	CHECK_OR_RETURN_NULL(axis_order != NULL, TENSOR_ERR_ARGUMENT, "permutated dimension order is set to NULL");
 	bool seen[MAX_DIMS] = {false};
 	for (size_t i = 0; i < src->ndims; i++) {
-		CHECK_OR_RETURN_NULL(permutated_dims_order[i] < src->ndims, TENSOR_ERR_ARGUMENT, "permutated dimensions include out of bound dimension values, max number of dim values permitted: %zu, got: %zu, at position: %zu", src->ndims, permutated_dims_order[i], i);
-		CHECK_OR_RETURN_NULL(seen[permutated_dims_order[i]] == false, TENSOR_ERR_ARGUMENT, "dimension %zu appears more than once", permutated_dims_order[i]);
-		seen[permutated_dims_order[i]] = true;
+		CHECK_OR_RETURN_NULL(axis_order[i] < src->ndims, TENSOR_ERR_ARGUMENT, "permutated axis order include out of bound dimension values, max number of dim values permitted: %zu, got: %zu, at position: %zu", src->ndims, axis_order[i], i);
+		CHECK_OR_RETURN_NULL(seen[axis_order[i]] == false, TENSOR_ERR_ARGUMENT, "axis %zu appears more than once", axis_order[i]);
+		seen[axis_order[i]] = true;
 	}
 
 	// swap dims and strides
 	size_t new_dims[MAX_DIMS] = {0};
 	size_t new_strides[MAX_DIMS] = {0};
 	for (size_t i = 0; i < src->ndims; i++) {
-		new_strides[i] = src->strides[permutated_dims_order[i]];
-		new_dims[i] = src->dims[permutated_dims_order[i]];
+		new_strides[i] = src->strides[axis_order[i]];
+		new_dims[i] = src->dims[axis_order[i]];
 	}
 	return tensor_view(src, 0, n_dims, new_dims, new_strides);
 }
 
-struct tensor *tensor_swapaxes(const struct tensor *src, size_t dim_to_swap, size_t dim_to_swap_with) {
+struct tensor *tensor_swapaxes(const struct tensor *src, size_t axis_to_swap, size_t axis_to_swap_with) {
 	CHECK_OR_RETURN_NULL(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
-	CHECK_OR_RETURN_NULL(src->ndims > dim_to_swap, TENSOR_ERR_ARGUMENT, "dimension to swap must be less than the number of source tensor number of dimensions %zu, got %zu", src->ndims, dim_to_swap);
-	CHECK_OR_RETURN_NULL(src->ndims > dim_to_swap_with, TENSOR_ERR_ARGUMENT, "dimension to swap with must be less than the number of source tensor number of dimensions %zu, got %zu", src->ndims, dim_to_swap_with);
+	CHECK_OR_RETURN_NULL(src->ndims > axis_to_swap, TENSOR_ERR_ARGUMENT, "axis to swap must be less than the number of source tensor number of dimensions %zu, got %zu", src->ndims, axis_to_swap);
+	CHECK_OR_RETURN_NULL(src->ndims > axis_to_swap_with, TENSOR_ERR_ARGUMENT, "axis to swap with must be less than the number of source tensor number of dimensions %zu, got %zu", src->ndims, axis_to_swap_with);
 
-	size_t new_dims_order[MAX_DIMS] = {0};
+	size_t new_axis_order[MAX_DIMS] = {0};
 	for (size_t i = 0; i < src->ndims; i++) {
-		new_dims_order[i] = i;
+		new_axis_order[i] = i;
 	}
-	new_dims_order[dim_to_swap] = dim_to_swap_with;
-	new_dims_order[dim_to_swap_with] = dim_to_swap;
-	return tensor_permutate(src, src->ndims, new_dims_order);
+	new_axis_order[axis_to_swap] = axis_to_swap_with;
+	new_axis_order[axis_to_swap_with] = axis_to_swap;
+	return tensor_permutate(src, src->ndims, new_axis_order);
 }
 
 // alpha set to 1 and beta set to 0 will clear every single output cell to zero before performing the addition
@@ -1408,11 +1409,8 @@ enum tensor_status tensor_softmax_cross_entropy_soft_labels_backward_add_to(cons
 	return TENSOR_OK;
 }
 
-enum tensor_status tensor_argmax_along_last_axis(struct tensor *src, struct tensor *indices_out, size_t n_rows);
-enum tensor_status tensor_sgd_update(struct tensor *param, struct tensor *grad, float learning_rate);
-
 // labels must be in the range [0, n_classes)
-enum tensor_status tensor_one_hot(const size_t *labels, const size_t n_labels, const size_t n_classes, struct tensor *out) {
+enum tensor_status tensor_one_hot_encode(const size_t *labels, const size_t n_labels, const size_t n_classes, struct tensor *out) {
 	CHECK_OR_RETURN_STATUS(labels != NULL, TENSOR_ERR_ARGUMENT, "labels set to NULL");
 	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "output tensor set to NULL");
 	CHECK_OR_RETURN_STATUS(n_labels > 0, TENSOR_ERR_ARGUMENT, "number of labels set zero");
@@ -1436,6 +1434,69 @@ enum tensor_status tensor_one_hot(const size_t *labels, const size_t n_labels, c
 	return TENSOR_OK;
 }
 
+enum tensor_status tensor_argmax_along_axis(const struct tensor *src, size_t axis, struct tensor_indices *out) {
+	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor is set to NULL");
+	CHECK_OR_RETURN_STATUS(src->ndims > axis, TENSOR_ERR_ARGUMENT, "axis index cannot be greater than the number of dimensions in the source tensor, axis: %zu, dimensions: %zu", axis, src->ndims);
+	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "tensor indices output set to NULL");
+	CHECK_OR_RETURN_STATUS(out->ndims == src->ndims, TENSOR_ERR_ARGUMENT, "number of dimensions in the tensor indices output and the source tensor must be equal, source: %zu, indices out: %zu", src->ndims, out->ndims);
+	CHECK_OR_RETURN_STATUS(out->dims[axis] == 1, TENSOR_ERR_SHAPE, "axis dimension on the indices out should be 1, got %zu", out->dims[axis]);
+
+	for (size_t i = 0; i < src->ndims;i++) {
+		if (i != axis) {
+			CHECK_OR_RETURN_STATUS(out->dims[i] == src->dims[i], TENSOR_ERR_SHAPE, "non-axis dimension values in source tensor and indices output don't match at: %zu, source: %zu, indices out: %zu", i, src->dims[i], out->dims[i]);
+		}
+	}
+
+	size_t line_dims[MAX_DIMS] = {0};
+	memcpy(line_dims, src->dims, sizeof(size_t) * src->ndims);
+	line_dims[axis] = 1;
+
+	size_t idx[MAX_DIMS] = {0};
+	size_t line_number = 0;
+	do
+	{
+		size_t start = index_to_offset(src->ndims, src->strides, idx);
+		float max_value = src->data_ptr[start];
+		float max_index = 0;
+		for (size_t i = 1; i < src->dims[axis]; i++) {
+			float current_value = src->data_ptr[start + i * src->strides[axis]];
+			if (current_value > max_value) {
+				max_value = current_value;
+			    max_index = i;
+			}
+		}
+		out->data_ptr[line_number++] = max_index;
+	} while (index_advance(src->ndims, line_dims, idx));
+
+	return TENSOR_OK;
+}
+
+enum tensor_status tensor_argmax_global(const struct tensor *src, size_t *index_out) {
+	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor is set to NULL");
+	CHECK_OR_RETURN_STATUS(index_out != NULL, TENSOR_ERR_ARGUMENT, "index output set to NULL");
+
+	size_t idx[MAX_DIMS] = {0};
+	size_t position = 0;
+	size_t best_position = 0;
+	float best_value = src->data_ptr[0];
+	do {
+		float value = src->data_ptr[index_to_offset(src->ndims, src->strides, idx)];
+		if (value > best_value) {
+			best_value = value;
+			best_position = position;
+		}
+		position++;
+	} while (index_advance(src->ndims, src->dims, idx));
+	*index_out = best_position;
+	return TENSOR_OK;
+}
+
+enum tensor_status tensor_sgd_update(struct tensor *param, struct tensor *grad, float learning_rate) {
+	//
+	return TENSOR_OK;
+}
+
+/* ------------------------------------------------------------------------------------------------------------------------ */
 /* ------------------------------------------------------------------------------------------------------------------------ */
 
 // clang-format off
@@ -1513,7 +1574,7 @@ static bool is_tensor_contiguous(const size_t ndims, const size_t *dims, const s
 	return is_contiguous;
 }
 
-/* the max and the sum of exp(x - max) over one row: everything softmax and log-sum-exp need */
+/* the max and the sum of exp(x - max) over one row: everything softmax and log-sum-exp need - online softmax format */
 static void row_softmax_statistics(const float *row, size_t length, size_t stride, float *max_out, float *sum_out) {
 	float max = row[0];
 	float sum = row[0];
