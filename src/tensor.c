@@ -945,6 +945,10 @@ enum tensor_status tensor_sum_along_axis_and_add_to(const struct tensor *src, si
 		}
 	}
 
+	for (size_t i = 0; i < dst->ndims; i++) {
+		CHECK_OR_RETURN_STATUS(dst->strides[i] != 0, TENSOR_ERR_LAYOUT, "destination tensor to write to is an expanded view, cannot write to an expanded tensor");
+	}
+
 	size_t op_strides[MAX_DIMS] = {0};
 	memcpy(op_strides, dst->strides, dst->ndims * sizeof(size_t));
 	op_strides[axis] = 0;
@@ -1118,14 +1122,17 @@ enum tensor_status tensor_sum_over_broadcast_axes_add_to(const struct tensor *sr
 	return TENSOR_OK;
 }
 
-enum tensor_status tensor_sum_all(const struct tensor *src, float *out) {
+enum tensor_status tensor_sum_all(const struct tensor *src, struct tensor *out) {
 	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
-	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "output to write to is set to NULL");
+	CHECK_OR_RETURN_STATUS(out->ndims == 2, TENSOR_ERR_ARGUMENT, "output tensor must be a two dimensional tensor");
+	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "output tensor is set to NULL");
+	CHECK_OR_RETURN_STATUS(out->dims[0] == 1 && out->dims[1] == 1, TENSOR_ERR_SHAPE, "output tensor must have 2 dimensions and should be [1, 1], got: dims %zu, with [%zu, %zu] shape", out->ndims, out->dims[0], out->dims[1]);
 
+	out->data_ptr[0] = 0.0f;
 	size_t idx[MAX_DIMS] = {0};
 	do {
 		size_t idx_src = index_to_offset(src->ndims, src->strides, idx);
-		*out += src->data_ptr[idx_src];
+		out->data_ptr[0] += src->data_ptr[idx_src];
 	} while (index_advance(src->ndims, src->dims, idx));
 	return TENSOR_OK;
 }
@@ -1136,7 +1143,7 @@ enum tensor_status tensor_item(const struct tensor *src, float *value) {
 	CHECK_OR_RETURN_STATUS(value != NULL, TENSOR_ERR_ARGUMENT, "value to write to is set to NULL");
 
 	for (size_t i = src->ndims; i-- > 0;) {
-		CHECK_OR_RETURN_STATUS(src->dims[i] == 1, TENSOR_ERR_LAYOUT, "source tensor packs more than a single element, has more than 1 dimension at %zu dim with value as %zu", i, src->dims[i]);
+		CHECK_OR_RETURN_STATUS(src->dims[i] == 1, TENSOR_ERR_SHAPE, "source tensor packs more than a single element, has more than 1 dimension at %zu dim with value as %zu", i, src->dims[i]);
 	}
 	*value = *src->data_ptr;
 	return TENSOR_OK;
@@ -1256,7 +1263,7 @@ enum tensor_status tensor_softmax_cross_entropy_hard_labels(const struct tensor 
 	CHECK_OR_RETURN_STATUS(logits->ndims == 2 && logits->dims[0] == n_labels && logits->dims[1] == n_classes, TENSOR_ERR_SHAPE, "logits tensor should have 2 dims and dim[0] must be the number of label: %zu and the dim[1] should be equal to the number of classes: %zu", n_labels, n_classes);
 	if (probabilities_saved != NULL) {
 		for (size_t i = 0; i < probabilities_saved->ndims; i++) {
-			CHECK_OR_RETURN_STATUS(probabilities_saved->strides[i] != 0, TENSOR_ERR_LAYOUT, "tensor probabilities_saved is an extended view, cannot wirte to a view");
+			CHECK_OR_RETURN_STATUS(probabilities_saved->strides[i] != 0, TENSOR_ERR_LAYOUT, "tensor probabilities_saved is an expanded view, cannot write to a view");
 		}
 		CHECK_OR_RETURN_STATUS(probabilities_saved->ndims == 2 && probabilities_saved->dims[0] == n_labels && probabilities_saved->dims[1] == n_classes, TENSOR_ERR_SHAPE, "to save the probabilities, probabilities_saved tensor should have 2 dims and dim[0] must be the number of label: %zu and the dim[1] should be equal to the number of classes: %zu", n_labels, n_classes);
 	}
@@ -1384,7 +1391,7 @@ enum tensor_status tensor_softmax_cross_entropy_soft_labels_backward_add_to(cons
 	CHECK_OR_RETURN_STATUS(grad_out->ndims == 2 && grad_out->dims[0] == 1 && grad_out->dims[1] == 1, TENSOR_ERR_SHAPE, "tensor with gradients of the output must be a tensor with shape [1, 1]");
 
 	for (size_t i = 0; i < grad_in->ndims; i++) {
-		CHECK_OR_RETURN_STATUS(grad_in->strides[i] != 0, TENSOR_ERR_LAYOUT, "tensor to write the gradient of the inputs is an extended view, cannot wirte to a view");
+		CHECK_OR_RETURN_STATUS(grad_in->strides[i] != 0, TENSOR_ERR_LAYOUT, "tensor to write the gradient of the inputs is an expanded view, cannot write to a view");
 	}
 	CHECK_OR_RETURN_STATUS(probabilities_saved->ndims == 2 && probabilities_saved->dims[0] == targets->dims[0] && probabilities_saved->dims[1] == targets->dims[1], TENSOR_ERR_SHAPE, "tensor with the saved probabilities should have 2 dims and dim[0] must be the number of label: %zu and the dim[1] should be equal to the number of classes: %zu", targets->dims[0], targets->dims[1]);
 	CHECK_OR_RETURN_STATUS(grad_in->ndims == 2 && grad_in->dims[0] == targets->dims[0] && grad_in->dims[1] == targets->dims[1], TENSOR_ERR_SHAPE, "tensor to record the gradients of the input should have 2 dims and dim[0] must be the number of label: %zu and the dim[1] should be equal to the number of classes: %zu", targets->dims[0], targets->dims[1]);
@@ -1441,7 +1448,7 @@ enum tensor_status tensor_argmax_along_axis(const struct tensor *src, size_t axi
 	CHECK_OR_RETURN_STATUS(out->ndims == src->ndims, TENSOR_ERR_ARGUMENT, "number of dimensions in the tensor indices output and the source tensor must be equal, source: %zu, indices out: %zu", src->ndims, out->ndims);
 	CHECK_OR_RETURN_STATUS(out->dims[axis] == 1, TENSOR_ERR_SHAPE, "axis dimension on the indices out should be 1, got %zu", out->dims[axis]);
 
-	for (size_t i = 0; i < src->ndims;i++) {
+	for (size_t i = 0; i < src->ndims; i++) {
 		if (i != axis) {
 			CHECK_OR_RETURN_STATUS(out->dims[i] == src->dims[i], TENSOR_ERR_SHAPE, "non-axis dimension values in source tensor and indices output don't match at: %zu, source: %zu, indices out: %zu", i, src->dims[i], out->dims[i]);
 		}
@@ -1453,16 +1460,15 @@ enum tensor_status tensor_argmax_along_axis(const struct tensor *src, size_t axi
 
 	size_t idx[MAX_DIMS] = {0};
 	size_t line_number = 0;
-	do
-	{
+	do {
 		size_t start = index_to_offset(src->ndims, src->strides, idx);
 		float max_value = src->data_ptr[start];
-		float max_index = 0;
+		size_t max_index = 0;
 		for (size_t i = 1; i < src->dims[axis]; i++) {
 			float current_value = src->data_ptr[start + i * src->strides[axis]];
 			if (current_value > max_value) {
 				max_value = current_value;
-			    max_index = i;
+				max_index = i;
 			}
 		}
 		out->data_ptr[line_number++] = max_index;
@@ -1477,22 +1483,38 @@ enum tensor_status tensor_argmax_global(const struct tensor *src, size_t *index_
 
 	size_t idx[MAX_DIMS] = {0};
 	size_t position = 0;
-	size_t best_position = 0;
-	float best_value = src->data_ptr[0];
+	size_t max_position = 0;
+	float max_value = src->data_ptr[0];
 	do {
 		float value = src->data_ptr[index_to_offset(src->ndims, src->strides, idx)];
-		if (value > best_value) {
-			best_value = value;
-			best_position = position;
+		if (value > max_value) {
+			max_value = value;
+			max_position = position;
 		}
 		position++;
 	} while (index_advance(src->ndims, src->dims, idx));
-	*index_out = best_position;
+	*index_out = max_position;
 	return TENSOR_OK;
 }
 
-enum tensor_status tensor_sgd_update(struct tensor *param, struct tensor *grad, float learning_rate) {
-	//
+enum tensor_status tensor_sgd_update(const struct tensor *grad, float learning_rate, struct tensor *param) {
+	CHECK_OR_RETURN_STATUS(param != NULL, TENSOR_ERR_ARGUMENT, "parameter tensor is set to NULL");
+	CHECK_OR_RETURN_STATUS(grad != NULL, TENSOR_ERR_ARGUMENT, "gradient tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(param->ndims == grad->ndims, TENSOR_ERR_SHAPE, "gradient tensor and parameter tensor have different dimensions, parameters: %zu, gradients: %zu", param->ndims, grad->ndims);
+	CHECK_OR_RETURN_STATUS(isfinite(learning_rate) && learning_rate > 0.0f, TENSOR_ERR_ARGUMENT, "learning rate must be positve and finite value");
+
+	for (size_t i = 0; i < param->ndims; i++) {
+		CHECK_OR_RETURN_STATUS(param->strides[i] != 0, TENSOR_ERR_LAYOUT, "tensor with parameters is an expanded view, cannot write to a view");
+		CHECK_OR_RETURN_STATUS(param->dims[i] == grad->dims[i], TENSOR_ERR_SHAPE, "parameter tensor and the gradient tensor have different dimensions at axis %zu, parameters: %zu, gradients: %zu", i, param->dims[i], grad->dims[i]);
+	}
+
+	size_t idx[MAX_DIMS] = {0};
+	do {
+		size_t param_offset = index_to_offset(param->ndims, param->strides, idx);
+		size_t grad_offset = index_to_offset(grad->ndims, grad->strides, idx);
+		param->data_ptr[param_offset] -= learning_rate * grad->data_ptr[grad_offset];
+	} while (index_advance(param->ndims, param->dims, idx));
+
 	return TENSOR_OK;
 }
 
@@ -1577,7 +1599,7 @@ static bool is_tensor_contiguous(const size_t ndims, const size_t *dims, const s
 /* the max and the sum of exp(x - max) over one row: everything softmax and log-sum-exp need - online softmax format */
 static void row_softmax_statistics(const float *row, size_t length, size_t stride, float *max_out, float *sum_out) {
 	float max = row[0];
-	float sum = row[0];
+	float sum = 1.0f;
 	for (size_t j = 1; j < length; j++) {
 		if (max > row[j * stride]) {
 			sum += expf(row[j * stride] - max);
