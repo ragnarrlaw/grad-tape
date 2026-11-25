@@ -163,10 +163,11 @@ struct tensor *tensor_permutate(const struct tensor *src, size_t n_dims, size_t 
 // axis_to_swap and axis_to_swap_with take the INDICES of the dimensions to swap
 struct tensor *tensor_swapaxes(const struct tensor *src, size_t axis_to_swap, size_t axis_to_swap_with);
 
+enum tensor_status tensor_item(const struct tensor *src, float *value); // return the value of a [1, 1] - single element tensor
+
 enum tensor_status tensor_matmul_add_to(const struct tensor *a, const struct tensor *b, struct tensor *out);
 enum tensor_status tensor_sum_over_broadcast_axes_add_to(const struct tensor *broadcasted, struct tensor *out);
-enum tensor_status tensor_sum_all(const struct tensor *src, float *out);
-enum tensor_status tensor_item(const struct tensor *src, float *value); // return the value of a [1, 1] - single element tensor
+enum tensor_status tensor_sum_all(const struct tensor *src, struct tensor *out);
 enum tensor_status tensor_relu(const struct tensor *src, struct tensor *out);
 enum tensor_status tensor_relu_backward_add_to(const struct tensor *input, const struct tensor *grad_out, struct tensor *grad_in); // grad_out means the gradient coming in, the grad_in means what we calculate to send back
 enum tensor_status tensor_tanh(const struct tensor *src, struct tensor *out);
@@ -182,7 +183,7 @@ enum tensor_status tensor_softmax_cross_entropy_soft_labels_backward_add_to(cons
 enum tensor_status tensor_argmax_along_axis(const struct tensor *src, size_t axis, struct tensor_indices *out);
 enum tensor_status tensor_argmax_global(const struct tensor *src, size_t *index_out);
 
-enum tensor_status tensor_sgd_update(struct tensor *param, struct tensor *grad, float learning_rate);
+enum tensor_status tensor_sgd_update(const struct tensor *grad, float learning_rate, struct tensor *param);
 
 enum tensor_status tensor_one_hot_encode(const size_t *labels, const size_t n_labels, const size_t n_classes, struct tensor *out);
 
