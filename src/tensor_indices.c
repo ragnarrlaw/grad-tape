@@ -40,6 +40,7 @@ void tensor_indices_free(struct tensor_indices *t) {
 	if (t == NULL) {
 		return;
 	}
+  free(t->data_ptr);
 	free(t);
 }
 

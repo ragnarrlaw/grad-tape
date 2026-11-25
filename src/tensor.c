@@ -1106,6 +1106,11 @@ enum tensor_status tensor_sum_over_broadcast_axes_add_to(const struct tensor *sr
 	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
 	CHECK_OR_RETURN_STATUS(broadcasted != NULL, TENSOR_ERR_ARGUMENT, "broadcasted tensor set to NULL");
 	CHECK_OR_RETURN_STATUS(src->ndims >= broadcasted->ndims, TENSOR_ERR_SHAPE, "source tensor has less dimensions than broadcasted tensor");
+
+	for (size_t j = broadcasted->ndims; j-- > 0;) {
+		CHECK_OR_RETURN_STATUS(broadcasted->strides[j] != 0, TENSOR_ERR_LAYOUT, "output tensor(the previously broadcasted tensor) is an expanded view, cannot write to an expanded tensor");
+	}
+
 	// find the axes by comparing the broadcasted tensor to output tensor
 	size_t broadcasted_op_strides[MAX_DIMS] = {0};
 	enum tensor_status s = compute_expanded_strides(broadcasted->ndims, broadcasted->dims, broadcasted->strides, src->ndims, src->dims, broadcasted_op_strides);
@@ -1124,8 +1129,8 @@ enum tensor_status tensor_sum_over_broadcast_axes_add_to(const struct tensor *sr
 
 enum tensor_status tensor_sum_all(const struct tensor *src, struct tensor *out) {
 	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
-	CHECK_OR_RETURN_STATUS(out->ndims == 2, TENSOR_ERR_ARGUMENT, "output tensor must be a two dimensional tensor");
 	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "output tensor is set to NULL");
+	CHECK_OR_RETURN_STATUS(out->ndims == 2, TENSOR_ERR_ARGUMENT, "output tensor must be a two dimensional tensor");
 	CHECK_OR_RETURN_STATUS(out->dims[0] == 1 && out->dims[1] == 1, TENSOR_ERR_SHAPE, "output tensor must have 2 dimensions and should be [1, 1], got: dims %zu, with [%zu, %zu] shape", out->ndims, out->dims[0], out->dims[1]);
 
 	out->data_ptr[0] = 0.0f;
@@ -1332,7 +1337,7 @@ enum tensor_status tensor_softmax_cross_entropy_hard_labels_backward_add_to(cons
 // only provided reduction is the mean reduction method no other option to change it is given here
 enum tensor_status tensor_softmax_cross_entropy_soft_labels(const struct tensor *logits, const struct tensor *targets, struct tensor *loss_out, struct tensor *probabilities_saved) {
 	CHECK_OR_RETURN_STATUS(logits != NULL, TENSOR_ERR_ARGUMENT, "tensor with logit inputs set to NULL");
-	CHECK_OR_RETURN_STATUS(targets != NULL, TENSOR_ERR_ARGUMENT, "tensor with logit inputs set to NULL");
+	CHECK_OR_RETURN_STATUS(targets != NULL, TENSOR_ERR_ARGUMENT, "tensor with target values set to NULL");
 	CHECK_OR_RETURN_STATUS(loss_out != NULL, TENSOR_ERR_ARGUMENT, "loss output tensor set to NULL");
 	CHECK_OR_RETURN_STATUS(targets->ndims == 2, TENSOR_ERR_SHAPE, "tensor with target soft distributions must be a 2D tensor");
 	CHECK_OR_RETURN_STATUS(loss_out->ndims == 2 && loss_out->dims[0] == 1 && loss_out->dims[1] == 1, TENSOR_ERR_SHAPE, "loss output tensor should be a [1, 1] tensor");
@@ -1445,7 +1450,7 @@ enum tensor_status tensor_argmax_along_axis(const struct tensor *src, size_t axi
 	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor is set to NULL");
 	CHECK_OR_RETURN_STATUS(src->ndims > axis, TENSOR_ERR_ARGUMENT, "axis index cannot be greater than the number of dimensions in the source tensor, axis: %zu, dimensions: %zu", axis, src->ndims);
 	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "tensor indices output set to NULL");
-	CHECK_OR_RETURN_STATUS(out->ndims == src->ndims, TENSOR_ERR_ARGUMENT, "number of dimensions in the tensor indices output and the source tensor must be equal, source: %zu, indices out: %zu", src->ndims, out->ndims);
+	CHECK_OR_RETURN_STATUS(out->ndims == src->ndims, TENSOR_ERR_SHAPE, "number of dimensions in the tensor indices output and the source tensor must be equal, source: %zu, indices out: %zu", src->ndims, out->ndims);
 	CHECK_OR_RETURN_STATUS(out->dims[axis] == 1, TENSOR_ERR_SHAPE, "axis dimension on the indices out should be 1, got %zu", out->dims[axis]);
 
 	for (size_t i = 0; i < src->ndims; i++) {
