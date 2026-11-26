@@ -6,5 +6,5 @@ ColumnLimit: 500
 UseTab: Always
 IndentWidth: 4
 TabWidth: 4
-AlignAfterOpenBracket: true
+AlignAfterOpenBracket: Align
 BreakAfterOpenBracketFunction: false
