@@ -8,37 +8,30 @@
 #define FLAG_STORAGE_OWNED (1u << 0)	// (0000 0001)
 #define FLAG_STORAGE_BORROWED (1u << 1) // (0000 0010)
 
-size_t align_size(size_t alignment, size_t size);
-float *block_alloc(size_t size);	  // allocate a contiguous zeroed out block of size size
-void block_dealloc(float *ptr);		  // free the block pointed by ptr
-void block_dealloc_no_op(float *ptr); // performs no freeing, used for wrapping
+size_t align_size(size_t alignment, size_t size_in_bytes);
+void *block_alloc(size_t size_in_bytes);		 // allocate a contiguous block of size size_in_bytes
+void block_dealloc(void *ptr);		 // free the block pointed by ptr
+void block_dealloc_no_op(void *ptr); // performs no freeing, used for wrapping
 
 size_t align_size(size_t alignment, size_t size) { return ((size + alignment - 1) / alignment) * alignment; }
 
-struct storage *storage_init(size_t n_elements) {
-	CHECK_OR_RETURN_NULL(n_elements > 0, TENSOR_ERR_ARGUMENT, "number of elements must be greater than zero, given %zu", n_elements);
+struct storage *storage_init(size_t size_in_bytes) {
+	CHECK_OR_RETURN_NULL(size_in_bytes > 0, TENSOR_ERR_ARGUMENT, "size of the block to allocated must be greater than zero, given %zu", size_in_bytes);
 
-	float *block = NULL;
+	void *block = NULL;
 	struct storage *s = NULL;
 
-	/*
-	 * condition: n_elements <= (SIZE_MAX - (ALIGNMENT_WIDTH - 1)) / sizeof(float),
-	 * must hold and the reason for this SIZE_MAX - (ALIGNMENT_WIDTH - 1) is that in the align
-	 * we add alignment - 1 to the requested bytes, this addition itself can overflow
-	 * if the n_elements is set to SIZE_MAX or near that
-	 */
-	CHECK_OR_RETURN_NULL(n_elements <= (SIZE_MAX - (ALIGNMENT_WIDTH - 1)) / sizeof(float), TENSOR_ERR_OVERFLOW, "size_t overflow for total size required for allocating storage");
-	size_t size = align_size(ALIGNMENT_WIDTH, n_elements * sizeof(float));
+	CHECK_OR_RETURN_NULL(size_in_bytes <= SIZE_MAX - (ALIGNMENT_WIDTH - 1), TENSOR_ERR_OVERFLOW, "size %zu bytes overflows when rounded up to the %d-byte alignment", size_in_bytes, ALIGNMENT_WIDTH);
+	size_t aligned_size_in_bytes = align_size(ALIGNMENT_WIDTH, size_in_bytes);
 
-	block = (float *)aligned_alloc(ALIGNMENT_WIDTH, size);
-	CHECK_OR_GOTO(block != NULL, cleanup, TENSOR_ERR_ALLOC, "memory allocation failure, cannot allocate %zu bytes with alignment %d", size, ALIGNMENT_WIDTH);
+	block = aligned_alloc(ALIGNMENT_WIDTH, aligned_size_in_bytes);
+	CHECK_OR_GOTO(block != NULL, cleanup, TENSOR_ERR_ALLOC, "memory allocation failure, cannot allocate %zu bytes with alignment %d", size_in_bytes, ALIGNMENT_WIDTH);
 
 	s = (struct storage *)calloc(1, sizeof(struct storage));
 	CHECK_OR_GOTO(s != NULL, cleanup, TENSOR_ERR_ALLOC, "memory allocation failure, cannot allocate %zu bytes", sizeof(struct storage));
 
 	s->block_ptr = block;
-	s->n_elements = n_elements;
-	s->size = size;
+	s->size_in_bytes = aligned_size_in_bytes;
 	s->flags = FLAG_STORAGE_OWNED;
 	atomic_init(&s->refs, 1);
 	s->alloc_fn = block_alloc;
@@ -51,19 +44,16 @@ cleanup:
 	return NULL;
 }
 
-struct storage *storage_wrap(float *ptr, size_t n_elements, size_t total_size) {
+struct storage *storage_wrap(void *ptr, size_t total_size_in_bytes) {
 	CHECK_OR_RETURN_NULL(ptr != NULL, TENSOR_ERR_ARGUMENT, "block pointer is set to NULL");
-	CHECK_OR_RETURN_NULL(n_elements > 0, TENSOR_ERR_ARGUMENT, "number of elements set to zero");
-	CHECK_OR_RETURN_NULL(total_size > 0, TENSOR_ERR_ARGUMENT, "total size of the block must be greater than zero");
-	CHECK_OR_RETURN_NULL(total_size >= n_elements * sizeof(float), TENSOR_ERR_ARGUMENT, "total size of the block must be greater than or equal to the size required for the total number of elements");
+	CHECK_OR_RETURN_NULL(total_size_in_bytes > 0, TENSOR_ERR_ARGUMENT, "total size of the block must be greater than zero");
 
 	struct storage *s = NULL;
 	s = (struct storage *)calloc(1, sizeof(struct storage));
 	CHECK_OR_GOTO(s != NULL, cleanup, TENSOR_ERR_ALLOC, "memory allocation failure, cannot allocate %zu bytes", sizeof(struct storage));
 
 	s->flags = FLAG_STORAGE_BORROWED;
-	s->n_elements = n_elements;
-	s->size = total_size;
+	s->size_in_bytes = total_size_in_bytes;
 	atomic_init(&s->refs, 1);
 	s->block_ptr = ptr;
 	s->alloc_fn = block_alloc;
@@ -92,14 +82,17 @@ void storage_release(struct storage *s) {
 	}
 }
 
-float *block_alloc(size_t size) {
-	INTERNAL_ASSERT(size > 0, "block allocation size must be greater than zero, given %zu", size);
-	return (float *)aligned_alloc(ALIGNMENT_WIDTH, align_size(ALIGNMENT_WIDTH, size));
+void *block_alloc(size_t size_in_bytes) {
+	INTERNAL_ASSERT(size_in_bytes > 0, "block allocation size must be greater than zero, given %zu", size_in_bytes);
+	return (void *)aligned_alloc(ALIGNMENT_WIDTH, align_size(ALIGNMENT_WIDTH, size_in_bytes));
 }
 
-void block_dealloc(float *ptr) { free(ptr); }
+void block_dealloc(void *ptr) { free(ptr); }
 
-void block_dealloc_no_op(float *ptr) {}
+void block_dealloc_no_op(void *ptr) {
+	(void)ptr;
+}
+
 
 #ifdef TENSOR_CORE_TEST
 
@@ -116,43 +109,44 @@ static void test_align_size(void) {
 
 /* STO-02, STO-03 */
 static void test_storage_init_basic(void) {
-	struct storage *s = storage_init(6);
+	struct storage *s = storage_init(24);
 	REQUIRE_NOT_NULL(s);
-	ASSERT_EQ_SIZE_T(s->n_elements, 6);
 	ASSERT_EQ_INT(atomic_load(&s->refs), 1);
 	ASSERT_TRUE(s->flags == FLAG_STORAGE_OWNED);
 	ASSERT_EQ_SIZE_T((uintptr_t)s->block_ptr % ALIGNMENT_WIDTH, 0);
 	storage_release(s);
 }
 
-/* STO-04 */
+/* STO-04: sizes are rounded up to the alignment */
 static void test_storage_init_size_rounding(void) {
-	struct storage *s = storage_init(6); /* 24 bytes -> 32 */
-	REQUIRE_NOT_NULL(s);
-	ASSERT_EQ_SIZE_T(s->size, 32);
-	storage_release(s);
-
-	s = storage_init(8); /* 32 bytes -> 32 */
-	REQUIRE_NOT_NULL(s);
-	ASSERT_EQ_SIZE_T(s->size, 32);
-	storage_release(s);
-
-	s = storage_init(9); /* 36 bytes -> 64 */
-	REQUIRE_NOT_NULL(s);
-	ASSERT_EQ_SIZE_T(s->size, 64);
-	storage_release(s);
+	const size_t requested[] = {1, 24, 32, 36};
+	const size_t expected[] = {32, 32, 32, 64};
+	for (size_t i = 0; i < 4; i++) {
+		struct storage *s = storage_init(requested[i]);
+		REQUIRE_NOT_NULL(s);
+		ASSERT_EQ_SIZE_T(s->size_in_bytes, expected[i]);
+		storage_release(s);
+	}
 }
 
-/* STO-05: the sanitizer reports any out-of-bounds access */
+/* STO-05: the whole block is usable, as any type (the sanitizer reports out-of-bounds access) */
 static void test_storage_init_block_usable(void) {
-	struct storage *s = storage_init(6);
+	struct storage *s = storage_init(6 * sizeof(float));
 	REQUIRE_NOT_NULL(s);
-	for (size_t i = 0; i < s->n_elements; i++) {
-		s->block_ptr[i] = (float)i;
+	float *values = (float *)s->block_ptr;
+	for (size_t i = 0; i < 6; i++) {
+		values[i] = (float)i;
 	}
-	for (size_t i = 0; i < s->n_elements; i++) {
-		ASSERT_EQ_FLOAT(s->block_ptr[i], (float)i, 0.0);
+	for (size_t i = 0; i < 6; i++) {
+		ASSERT_EQ_FLOAT(values[i], (float)i, 0.0);
 	}
+	storage_release(s);
+
+	s = storage_init(3 * sizeof(int64_t));
+	REQUIRE_NOT_NULL(s);
+	int64_t *integers = (int64_t *)s->block_ptr;
+	integers[2] = INT64_MAX;
+	ASSERT_TRUE(integers[2] == INT64_MAX);
 	storage_release(s);
 }
 
@@ -166,34 +160,32 @@ static void test_storage_init_rejects_zero(void) {
 	ASSERT_LAST_ERROR(TENSOR_ERR_ARGUMENT);
 }
 
-/* STO-07 */
-static void test_storage_init_rejects_overflow(void) {
-	tensor_clear_error();
-	test_silence_errors();
-	struct storage *s = storage_init(SIZE_MAX / sizeof(float) + 1);
-	test_restore_errors();
-	ASSERT_TRUE(s == NULL);
-	ASSERT_LAST_ERROR(TENSOR_ERR_OVERFLOW);
-}
-
-/* STO-07b: the alignment rounding must not wrap around */
+/* STO-07: the alignment rounding must not wrap around */
 static void test_storage_init_rejects_alignment_overflow(void) {
-	tensor_clear_error();
 	test_silence_errors();
-	struct storage *s = storage_init(SIZE_MAX / sizeof(float));
-	test_restore_errors();
+
+	tensor_clear_error();
+	struct storage *s = storage_init(SIZE_MAX);
 	ASSERT_TRUE(s == NULL);
 	ASSERT_LAST_ERROR(TENSOR_ERR_OVERFLOW);
-	storage_release(s); /* NULL-safe; cleans up if the check above failed */
+	storage_release(s);
+
+	tensor_clear_error();
+	s = storage_init(SIZE_MAX - (ALIGNMENT_WIDTH - 2)); /* one byte past the largest size that can be rounded */
+	ASSERT_TRUE(s == NULL);
+	ASSERT_LAST_ERROR(TENSOR_ERR_OVERFLOW);
+	storage_release(s);
+
+	test_restore_errors();
 }
 
 /* STO-08 */
 static void test_storage_wrap_basic(void) {
 	float buffer[6] = {0, 1, 2, 3, 4, 5};
-	struct storage *s = storage_wrap(buffer, 6, sizeof(buffer));
+	struct storage *s = storage_wrap(buffer, sizeof(buffer));
 	REQUIRE_NOT_NULL(s);
-	ASSERT_TRUE(s->block_ptr == buffer);
-	ASSERT_EQ_SIZE_T(s->n_elements, 6);
+	ASSERT_TRUE(s->block_ptr == (void *)buffer);
+	ASSERT_EQ_SIZE_T(s->size_in_bytes, sizeof(buffer));
 	ASSERT_TRUE(s->flags == FLAG_STORAGE_BORROWED);
 	ASSERT_EQ_INT(atomic_load(&s->refs), 1);
 	storage_release(s);
@@ -203,15 +195,15 @@ static void test_storage_wrap_basic(void) {
 static void test_storage_wrap_does_not_free_buffer(void) {
 	float *buffer = malloc(6 * sizeof(float));
 	REQUIRE_NOT_NULL(buffer);
-	struct storage *s = storage_wrap(buffer, 6, 6 * sizeof(float));
+	struct storage *s = storage_wrap(buffer, 6 * sizeof(float));
 	if (s == NULL) {
 		free(buffer);
 		REQUIRE_NOT_NULL(s);
 	}
 	storage_release(s);
-	buffer[0] = 42.0f; /* use-after-free would be reported here */
+	buffer[0] = 42.0f; /* a use-after-free would be reported here */
 	ASSERT_EQ_FLOAT(buffer[0], 42.0f, 0.0);
-	free(buffer); /* double free would be reported here */
+	free(buffer); /* a double free would be reported here */
 }
 
 /* STO-10 */
@@ -221,19 +213,13 @@ static void test_storage_wrap_rejects_bad_arguments(void) {
 	test_silence_errors();
 
 	tensor_clear_error();
-	s = storage_wrap(NULL, 6, sizeof(buffer));
+	s = storage_wrap(NULL, sizeof(buffer));
 	ASSERT_TRUE(s == NULL);
 	ASSERT_LAST_ERROR(TENSOR_ERR_ARGUMENT);
 	storage_release(s);
 
 	tensor_clear_error();
-	s = storage_wrap(buffer, 0, sizeof(buffer));
-	ASSERT_TRUE(s == NULL);
-	ASSERT_LAST_ERROR(TENSOR_ERR_ARGUMENT);
-	storage_release(s);
-
-	tensor_clear_error();
-	s = storage_wrap(buffer, 6, 0);
+	s = storage_wrap(buffer, 0);
 	ASSERT_TRUE(s == NULL);
 	ASSERT_LAST_ERROR(TENSOR_ERR_ARGUMENT);
 	storage_release(s);
@@ -243,7 +229,7 @@ static void test_storage_wrap_rejects_bad_arguments(void) {
 
 /* STO-11 */
 static void test_storage_retain_returns_same_pointer(void) {
-	struct storage *s = storage_init(4);
+	struct storage *s = storage_init(16);
 	REQUIRE_NOT_NULL(s);
 	ASSERT_TRUE(storage_retain(s) == s);
 	ASSERT_EQ_INT(atomic_load(&s->refs), 2);
@@ -253,14 +239,15 @@ static void test_storage_retain_returns_same_pointer(void) {
 
 /* STO-12 */
 static void test_storage_retain_release_counting(void) {
-	struct storage *s = storage_init(4);
+	struct storage *s = storage_init(4 * sizeof(float));
 	REQUIRE_NOT_NULL(s);
-	storage_retain(s);
-	storage_release(s);
+	storage_retain(s);  /* 2 */
+	storage_release(s); /* 1: must still be alive */
 	ASSERT_EQ_INT(atomic_load(&s->refs), 1);
-	s->block_ptr[3] = 7.0f;
-	ASSERT_EQ_FLOAT(s->block_ptr[3], 7.0f, 0.0);
-	storage_release(s);
+	float *values = (float *)s->block_ptr;
+	values[3] = 7.0f; /* the sanitizer reports this if the block was already freed */
+	ASSERT_EQ_FLOAT(values[3], 7.0f, 0.0);
+	storage_release(s); /* 0: freed */
 }
 
 /* STO-13 */
@@ -275,7 +262,6 @@ void storage_run_tests(void) {
 	RUN_TEST(test_storage_init_size_rounding);
 	RUN_TEST(test_storage_init_block_usable);
 	RUN_TEST(test_storage_init_rejects_zero);
-	RUN_TEST(test_storage_init_rejects_overflow);
 	RUN_TEST(test_storage_init_rejects_alignment_overflow);
 	RUN_TEST(test_storage_wrap_basic);
 	RUN_TEST(test_storage_wrap_does_not_free_buffer);

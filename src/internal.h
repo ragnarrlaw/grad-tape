@@ -9,21 +9,20 @@
 #define ALIGNMENT_WIDTH 32
 
 typedef uint8_t storage_flag;
-typedef float *(*block_alloc_fn)(size_t size);
-typedef void (*block_dealloc_fn)(float *ptr);
+typedef void *(*block_alloc_fn)(size_t size);
+typedef void (*block_dealloc_fn)(void *ptr);
 
 struct storage {
-	float *block_ptr;
-	size_t n_elements; // number of elements
-	size_t size;	   // size of the allocated block
+	void *block_ptr;
+	size_t size_in_bytes; // total size(IN BYTES) of the allocated block
 	atomic_int refs;
 	storage_flag flags;
 	block_alloc_fn alloc_fn;
 	block_dealloc_fn dealloc_fn;
 };
 
-struct storage *storage_init(size_t size);
-struct storage *storage_wrap(float *ptr, size_t n_elements, size_t size);
+struct storage *storage_init(size_t size_in_bytes);
+struct storage *storage_wrap(void *ptr, size_t size_in_bytes);
 struct storage *storage_retain(struct storage *s);
 void storage_release(struct storage *s);
 
@@ -31,7 +30,8 @@ typedef uint8_t tensor_flag;
 
 struct tensor {
 	struct storage *st;
-	float *data_ptr;
+	void *data_ptr;
+	enum tensor_data_type dtype;
 	size_t n_elements;
 	size_t ndims;
 	size_t dims[MAX_DIMS];
