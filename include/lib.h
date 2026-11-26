@@ -91,8 +91,8 @@ bool node_requires_gradients(const struct node *n);
 struct node *node_op_matmul(struct tape *t, struct node *a, struct node *b);
 struct node *node_op_add(struct tape *t, struct node *a, struct node *b);
 struct node *node_op_relu(struct tape *t, struct node *x);
-struct node *node_op_softmax_cross_entropy_hard_labels(struct tape *t, struct node *logits, size_t n_labels, size_t *labels);
-struct node *node_op_softmax_cross_entropy_soft_labels(struct tape *t, struct node *logits, struct tensor *soft_labels);
+struct node *node_op_softmax_cross_entropy_hard_labels(struct tape *t, struct node *logits, struct node *labels);
+struct node *node_op_softmax_cross_entropy_soft_labels(struct tape *t, struct node *logits, struct node *targets);
 struct node *node_op_mse(struct tape *t, struct node *y_hat, struct node *y); // y_hat is the prediction
 enum tensor_status node_zero_grad(struct node *param);
 enum tensor_status node_sgd_step(struct node *param, float learning_rate);
@@ -167,7 +167,7 @@ struct tensor *tensor_swapaxes(const struct tensor *src, size_t axis_to_swap, si
 enum tensor_status tensor_item(const struct tensor *src, float *value); // return the value of a [1, 1] - single element tensor
 
 enum tensor_status tensor_matmul_add_to(const struct tensor *a, const struct tensor *b, struct tensor *out);
-enum tensor_status tensor_sum_over_broadcast_axes_add_to(const struct tensor *broadcasted, struct tensor *out);
+enum tensor_status tensor_sum_over_broadcast_axes_add_to(const struct tensor *src, struct tensor *broadcasted);
 enum tensor_status tensor_sum_all(const struct tensor *src, struct tensor *out);
 enum tensor_status tensor_relu(const struct tensor *src, struct tensor *out);
 enum tensor_status tensor_relu_backward_add_to(const struct tensor *input, const struct tensor *grad_out, struct tensor *grad_in); // grad_out means the gradient coming in, the grad_in means what we calculate to send back
@@ -176,8 +176,11 @@ enum tensor_status tensor_tanh_backward_add_to(const struct tensor *output, cons
 enum tensor_status tensor_mse(const struct tensor *pred, const struct tensor *target, struct tensor *loss_out);
 enum tensor_status tensor_mse_backward_add_to(const struct tensor *input, const struct tensor *target, const struct tensor *grad_out, struct tensor *grad_in);
 
-enum tensor_status tensor_softmax_cross_entropy_hard_labels(const struct tensor *logits, const size_t n_labels, const size_t n_classes, const size_t *labels, struct tensor *loss_out, struct tensor *probabilities_saved);
-enum tensor_status tensor_softmax_cross_entropy_hard_labels_backward_add_to(const struct tensor *probabilities_saved, const size_t n_labels, const size_t n_classes, const size_t *labels, const struct tensor *grad_out, struct tensor *grad_in);
+enum tensor_status tensor_softmax_cross_entropy_hard_labels(const struct tensor *logits, const struct tensor_indices *labels, struct tensor *loss_out, struct tensor *probabilities_saved);
+enum tensor_status tensor_softmax_cross_entropy_hard_labels_backward_add_to(const struct tensor *probabilities_saved, const struct tensor_indices *labels, const struct tensor *grad_out, struct tensor *grad_in);
+
+enum tensor_status tensor_softmax_cross_entropy_hard_raw_labels(const struct tensor *logits, const size_t n_labels, const size_t n_classes, const size_t *labels, struct tensor *loss_out, struct tensor *probabilities_saved);
+enum tensor_status tensor_softmax_cross_entropy_hard_raw_labels_backward_add_to(const struct tensor *probabilities_saved, const size_t n_labels, const size_t n_classes, const size_t *labels, const struct tensor *grad_out, struct tensor *grad_in);
 enum tensor_status tensor_softmax_cross_entropy_soft_labels(const struct tensor *logits, const struct tensor *targets, struct tensor *loss_out, struct tensor *probabilities_saved);
 enum tensor_status tensor_softmax_cross_entropy_soft_labels_backward_add_to(const struct tensor *probabilities_saved, const struct tensor *targets, const struct tensor *grad_out, struct tensor *grad_in);
 
