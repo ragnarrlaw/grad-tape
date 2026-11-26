@@ -1,32 +1,32 @@
 #include "internal.h"
 #include "lib.h"
+#include <math.h>
 #include <stddef.h>
 #include <stdlib.h>
 
 struct tape *tape_init(size_t capacity) {
 	CHECK_OR_RETURN_NULL(capacity > 0, TENSOR_ERR_ARGUMENT, "capacity of the tape should be greater than zero");
 	struct tape *t = (struct tape *)calloc(1, sizeof(struct tape));
-	CHECK_OR_GOTO(t != NULL, cleanup, TENSOR_ERR_ALLOC, "tape of size %zu bytes cannot be allocated, memory allocation failed", sizeof(struct tape));
+	CHECK_OR_RETURN_NULL(t != NULL, TENSOR_ERR_ALLOC, "tape of size %zu bytes cannot be allocated, memory allocation failed", sizeof(struct tape));
+
 	t->list = (struct node **)calloc(capacity, sizeof(struct node *));
-	CHECK_OR_GOTO(t != NULL, cleanup, TENSOR_ERR_ALLOC, "tape with capacity %zu of size %zu bytes cannot be allocated, memory allocation failed", capacity, capacity * sizeof(struct node));
+	if (t->list == NULL) {
+		free(t);
+		SET_ERROR_AND_RETURN_VALUE(TENSOR_ERR_ALLOC, NULL, "tape with capacity %zu of size %zu bytes cannot be allocated, memory allocation failed", capacity, capacity * sizeof(struct node));
+	}
+
 	t->capacity = capacity;
 	t->length = 0;
 	return t;
-
-cleanup:
-	free(t->list);
-	free(t);
-	return NULL;
 }
 
 enum tensor_status tape_add_node(struct tape *t, struct node *n) {
 	CHECK_OR_RETURN_STATUS(t != NULL, TENSOR_ERR_ARGUMENT, "tape is set to NULL");
 	CHECK_OR_RETURN_STATUS(n != NULL, TENSOR_ERR_ARGUMENT, "node to be added is set to NULL");
-	if (t->length == t->capacity - 1) {
+	if (t->length == t->capacity) {
 		size_t new_cap = (t->capacity * 2);
 		struct node **list = realloc(t->list, sizeof(struct node *) * new_cap);
 		if (list == NULL) {
-			tape_free(t);
 			SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_ALLOC, "tape cannot be extended, memory allocation failed for allocating, %zu bytes", sizeof(struct node *) * new_cap);
 		}
 		t->capacity = new_cap;
@@ -37,24 +37,25 @@ enum tensor_status tape_add_node(struct tape *t, struct node *n) {
 }
 
 void tape_free(struct tape *t) {
-	if (!t) {
+	if (t == NULL) {
 		return;
 	}
-	for (int i = t->length - 1; i > -1; i--) {
+	for (size_t i = t->length; i-- > 0;) {
 		node_free(t->list[i]);
 	}
 	free(t->list);
 	free(t);
 }
 
-/* will free every node on it */
+/* will free every node on it and reset the tape */
 void tape_reset(struct tape *t) {
 	if (t == NULL || t->list == NULL) {
 		return;
 	}
-	for (; t->length-- > 0;) {
-		node_free(t->list[t->length]);
+	for (size_t i = t->length; i-- > 0;) {
+		node_free(t->list[i]);
 	}
+	t->length = 0;
 }
 
 struct node *node_init(void) {
@@ -88,7 +89,7 @@ const struct tensor *node_gradients(const struct node *n) {
 }
 
 bool node_requires_gradients(const struct node *n) {
-	CHECK_OR_RETURN_NULL(n != NULL, TENSOR_ERR_ARGUMENT, "node set to NULL");
+	CHECK_OR_RETURN_VALUE(n != NULL, TENSOR_ERR_ARGUMENT, false, "node set to NULL");
 	return n->requires_grad;
 }
 
@@ -103,6 +104,7 @@ struct node *node_init_param(struct tensor *value) {
 
 	struct node *n = node_init();
 	if (n == NULL) {
+		tensor_free(grads);
 		return NULL;
 	}
 	n->value = value;
@@ -137,15 +139,437 @@ struct node *node_init_input(struct tape *t, struct tensor *value) {
 	return n;
 }
 
-/* TODO: Operations: each computes its output, records a node on the tape, and returns it (NULL on error) */
-struct node *node_op_matmul(struct tape *t, struct node *a, struct node *b);
-struct node *node_op_add(struct tape *t, struct node *a, struct node *b); /* broadcasting */
-struct node *node_op_relu(struct tape *t, struct node *x);
-struct node *node_op_softmax_cross_entropy(struct tape *t, struct node *logits, struct node *labels); /* mean loss, [1, 1] */
+struct node *node_op_matmul(struct tape *t, struct node *a, struct node *b) {
+	CHECK_OR_RETURN_NULL(t != NULL, TENSOR_ERR_ARGUMENT, "tape argument is set to NULL");
+	CHECK_OR_RETURN_NULL(a != NULL, TENSOR_ERR_ARGUMENT, "input node 'a' is set to NULL");
+	CHECK_OR_RETURN_NULL(a->value != NULL, TENSOR_ERR_ARGUMENT, "values tensor of node 'a' is set to NULL");
+	CHECK_OR_RETURN_NULL(b != NULL, TENSOR_ERR_ARGUMENT, "input node 'b' is set to NULL");
+	CHECK_OR_RETURN_NULL(b->value != NULL, TENSOR_ERR_ARGUMENT, "values tensor of node 'b' is set to NULL");
 
-/* TODO: Backward and parameter updates */
+	size_t resulting_ndims = 0;
+	size_t resulting_dims[MAX_DIMS] = {0};
+
+	enum tensor_status s = compute_matmul_shape(a->value, b->value, &resulting_ndims, resulting_dims);
+	if (s != TENSOR_OK) {
+		return NULL;
+	}
+
+	struct tensor *values = tensor_init(resulting_ndims, resulting_dims);
+	if (values == NULL) {
+		return NULL;
+	}
+
+	s = tensor_matmul(a->value, b->value, values);
+	if (s != TENSOR_OK) {
+		tensor_free(values);
+		return NULL;
+	}
+
+	struct tensor *grads = NULL;
+	bool requires_grad = a->requires_grad || b->requires_grad;
+	if (requires_grad == true) {
+		grads = tensor_init_zero(resulting_ndims, resulting_dims);
+		if (grads == NULL) {
+			tensor_free(values);
+			return NULL;
+		}
+	}
+
+	struct node *n = node_init();
+	if (n == NULL) {
+		tensor_free(grads);
+		tensor_free(values);
+		return NULL;
+	}
+
+	if (tape_add_node(t, n) != TENSOR_OK) {
+		tensor_free(grads);
+		tensor_free(values);
+		free(n);
+		return NULL;
+	}
+
+	n->requires_grad = requires_grad;
+	n->value = values;
+	n->gradient = grads;
+	n->parents[0] = a;
+	n->parents[1] = b;
+	n->input_count = 2;
+	n->op = NODE_OP_MATMUL;
+	n->saved = NULL;
+	return n;
+}
+
+struct node *node_op_add(struct tape *t, struct node *a, struct node *b) {
+	CHECK_OR_RETURN_NULL(t != NULL, TENSOR_ERR_ARGUMENT, "tape argument is set to NULL");
+	CHECK_OR_RETURN_NULL(a != NULL, TENSOR_ERR_ARGUMENT, "input node 'a' is set to NULL");
+	CHECK_OR_RETURN_NULL(a->value != NULL, TENSOR_ERR_ARGUMENT, "values tensor of node 'a' is set to NULL");
+	CHECK_OR_RETURN_NULL(b != NULL, TENSOR_ERR_ARGUMENT, "input node 'b' is set to NULL");
+	CHECK_OR_RETURN_NULL(b->value != NULL, TENSOR_ERR_ARGUMENT, "values tensor of node 'b' is set to NULL");
+
+	size_t resulting_ndims = 0;
+	size_t resulting_dims[MAX_DIMS] = {0};
+
+	enum tensor_status s = compute_broadcast_tensor_shape(a->value, b->value, &resulting_ndims, resulting_dims);
+	if (s != TENSOR_OK) {
+		return NULL;
+	}
+
+	struct tensor *values = tensor_init(resulting_ndims, resulting_dims);
+	if (values == NULL) {
+		return NULL;
+	}
+
+	s = tensor_add(a->value, b->value, values);
+	if (s != TENSOR_OK) {
+		tensor_free(values);
+		return NULL;
+	}
+
+	struct tensor *grads = NULL;
+	bool requires_grad = a->requires_grad || b->requires_grad;
+	if (requires_grad == true) {
+		grads = tensor_init_zero(resulting_ndims, resulting_dims);
+		if (grads == NULL) {
+			tensor_free(values);
+			return NULL;
+		}
+	}
+
+	struct node *n = node_init();
+	if (n == NULL) {
+		tensor_free(grads);
+		tensor_free(values);
+		return NULL;
+	}
+
+	if (tape_add_node(t, n) != TENSOR_OK) {
+		tensor_free(grads);
+		tensor_free(values);
+		free(n);
+		return NULL;
+	}
+
+	n->requires_grad = requires_grad;
+	n->value = values;
+	n->gradient = grads;
+	n->parents[0] = a;
+	n->parents[1] = b;
+	n->input_count = 2;
+	n->op = NODE_OP_ADD;
+	n->saved = NULL;
+	return n;
+}
+
+struct node *node_op_relu(struct tape *t, struct node *x) {
+	CHECK_OR_RETURN_NULL(t != NULL, TENSOR_ERR_ARGUMENT, "tape argument is set to NULL");
+	CHECK_OR_RETURN_NULL(x != NULL, TENSOR_ERR_ARGUMENT, "input node 'x' is set to NULL");
+	CHECK_OR_RETURN_NULL(x->value != NULL, TENSOR_ERR_ARGUMENT, "values tensor of node 'x' is set to NULL");
+
+	struct tensor *values = tensor_init(x->value->ndims, x->value->dims);
+	if (values == NULL) {
+		return NULL;
+	}
+
+	enum tensor_status s = tensor_relu(x->value, values);
+	if (s != TENSOR_OK) {
+		tensor_free(values);
+		return NULL;
+	}
+
+	struct tensor *grads = NULL;
+	bool requires_grad = x->requires_grad;
+	if (requires_grad == true) {
+		grads = tensor_init_zero(x->value->ndims, x->value->dims);
+		if (grads == NULL) {
+			tensor_free(values);
+			return NULL;
+		}
+	}
+
+	struct node *n = node_init();
+	if (n == NULL) {
+		tensor_free(grads);
+		tensor_free(values);
+		return NULL;
+	}
+
+	if (tape_add_node(t, n) != TENSOR_OK) {
+		tensor_free(grads);
+		tensor_free(values);
+		free(n);
+		return NULL;
+	}
+
+	n->requires_grad = requires_grad;
+	n->value = values;
+	n->gradient = grads;
+	n->parents[0] = x;
+	n->input_count = 1;
+	n->op = NODE_OP_RELU;
+	n->saved = NULL;
+	return n;
+}
+
+struct node *node_op_softmax_cross_entropy_hard_labels(struct tape *t, struct node *logits, struct node *labels) {
+	return NULL;
+	/*
+	  CHECK_OR_RETURN_NULL(t != NULL, TENSOR_ERR_ARGUMENT, "tape argument is set to NULL");
+	  CHECK_OR_RETURN_NULL(logits != NULL, TENSOR_ERR_ARGUMENT, "input node with logits is set to NULL");
+	  CHECK_OR_RETURN_NULL(logits->value != NULL, TENSOR_ERR_ARGUMENT, "values tensor of logit  node is set to NULL");
+	  CHECK_OR_RETURN_NULL(labels != NULL, TENSOR_ERR_ARGUMENT, "input tensor with labels is set to NULL");
+
+	  size_t loss_ndims = 2;
+	  size_t loss_dims[MAX_DIMS] = {
+		  1,
+		  1,
+	  };
+
+	  // loss = [1, 1]
+	  struct tensor *loss = tensor_init(loss_ndims, loss_dims);
+	  if (loss == NULL) {
+		  return NULL;
+	  }
+
+	  // probabilities saved dims same as logit dims
+	  struct tensor *probabilities_saved = tensor_init(logits->value->ndims, logits->value->dims);
+	  if (probabilities_saved == NULL) {
+		  tensor_free(loss);
+		  return NULL;
+	  }
+
+	  enum tensor_status s = tensor_softmax_cross_entropy_hard_labels(logits->value, labels->values, loss, probabilities_saved);
+	  if (s != TENSOR_OK) {
+		  tensor_free(loss);
+		  tensor_free(probabilities_saved);
+		  return NULL;
+	  }
+
+	  struct tensor *grads = NULL;
+	  bool requires_grad = logits->requires_grad;
+	  if (requires_grad == true) {
+		  grads = tensor_init_zero(loss_ndims, loss_dims);
+		  if (grads == NULL) {
+			  tensor_free(loss);
+			  tensor_free(probabilities_saved);
+			  return NULL;
+		  }
+	  }
+
+	  struct node *n = node_init();
+	  if (n == NULL) {
+		  tensor_free(grads);
+		  tensor_free(probabilities_saved);
+		  tensor_free(loss);
+		  return NULL;
+	  }
+
+	  if (tape_add_node(t, n) != TENSOR_OK) {
+		  tensor_free(grads);
+		  tensor_free(probabilities_saved);
+		  tensor_free(loss);
+		  free(n);
+		  return NULL;
+	  }
+
+	  n->requires_grad = requires_grad;
+	  n->value = loss;
+	  n->gradient = grads;
+	  n->parents[0] = logits;
+	  n->parents[1] = labels;
+	  n->input_count = 1;
+	  n->op = NODE_OP_SOFTMAX_CE_HARD_LABELS;
+	  n->saved = probabilities_saved;
+	  return n;
+	*/
+}
+
+struct node *node_op_softmax_cross_entropy_soft_labels(struct tape *t, struct node *logits, struct node *targets) {
+	CHECK_OR_RETURN_NULL(t != NULL, TENSOR_ERR_ARGUMENT, "tape argument is set to NULL");
+	CHECK_OR_RETURN_NULL(logits != NULL, TENSOR_ERR_ARGUMENT, "input node with logits is set to NULL");
+	CHECK_OR_RETURN_NULL(logits->value != NULL, TENSOR_ERR_ARGUMENT, "values tensor of logit  node is set to NULL");
+	CHECK_OR_RETURN_NULL(targets != NULL, TENSOR_ERR_ARGUMENT, "input node with targets is set to NULL");
+	CHECK_OR_RETURN_NULL(targets->value != NULL, TENSOR_ERR_ARGUMENT, "values tensor of targets node is set to NULL");
+
+	size_t loss_ndims = 2;
+	size_t loss_dims[MAX_DIMS] = {
+		1,
+		1,
+	};
+
+	// loss = [1, 1]
+	struct tensor *loss = tensor_init(loss_ndims, loss_dims);
+	if (loss == NULL) {
+		return NULL;
+	}
+
+	// probabilities saved dims same as logit dims
+	struct tensor *probabilities_saved = tensor_init(logits->value->ndims, logits->value->dims);
+	if (probabilities_saved == NULL) {
+		tensor_free(loss);
+		return NULL;
+	}
+
+	enum tensor_status s = tensor_softmax_cross_entropy_soft_labels(logits->value, targets->value, loss, probabilities_saved);
+	if (s != TENSOR_OK) {
+		tensor_free(loss);
+		tensor_free(probabilities_saved);
+		return NULL;
+	}
+
+	struct tensor *grads = NULL;
+	bool requires_grad = logits->requires_grad;
+	if (requires_grad == true) {
+		grads = tensor_init_zero(loss_ndims, loss_dims);
+		if (grads == NULL) {
+			tensor_free(loss);
+			tensor_free(probabilities_saved);
+			return NULL;
+		}
+	}
+
+	struct node *n = node_init();
+	if (n == NULL) {
+		tensor_free(grads);
+		tensor_free(probabilities_saved);
+		tensor_free(loss);
+		return NULL;
+	}
+
+	if (tape_add_node(t, n) != TENSOR_OK) {
+		tensor_free(grads);
+		tensor_free(probabilities_saved);
+		tensor_free(loss);
+		free(n);
+		return NULL;
+	}
+
+	n->requires_grad = requires_grad;
+	n->value = loss;
+	n->gradient = grads;
+	n->parents[0] = logits;
+	n->parents[1] = targets;
+	n->input_count = 2;
+	n->op = NODE_OP_SOFTMAX_CE_SOFT_LABELS;
+	n->saved = probabilities_saved;
+	return n;
+}
+
 /* sets loss grad = 1, walks the tape in reverse */
-enum tensor_status tape_backward(struct tape *t, struct node *loss);
-enum tensor_status node_zero_grad(struct node *param);
+enum tensor_status tape_backward(struct tape *t, struct node *loss) {
+	CHECK_OR_RETURN_STATUS(t != NULL, TENSOR_ERR_ARGUMENT, "tape argument is set to NULL");
+	CHECK_OR_RETURN_STATUS(t->list != NULL, TENSOR_ERR_ARGUMENT, "list of nodes in the tape is set to NULL");
+	CHECK_OR_RETURN_STATUS(loss != NULL, TENSOR_ERR_ARGUMENT, "node with the loss values is set to NULL");
+	CHECK_OR_RETURN_STATUS(loss->value != NULL, TENSOR_ERR_ARGUMENT, "value of the loss node values is set to NULL");
+
+	if (loss->requires_grad == false) {
+		struct tensor *loss_grads = tensor_init_fill(loss->value->ndims, loss->value->dims, 1.0f);
+		if (loss_grads == NULL) {
+			return TENSOR_ERR_ALLOC;
+		}
+		loss->gradient = loss_grads;
+	} else {
+		enum tensor_status s = tensor_fill_in_place(loss->gradient, 1.0f);
+		if (s != TENSOR_OK) {
+			return s;
+		}
+	}
+
+	enum tensor_status s = TENSOR_OK;
+	for (size_t i = t->length; i-- > 0;) {
+		if (t->list[i]->requires_grad == false) {
+			continue;
+		}
+		struct node *n = t->list[i];
+		switch (t->list[i]->op) {
+		case NODE_OP_ADD: {
+			if (n->parents[0]->requires_grad) {
+				s = tensor_sum_over_broadcast_axes_add_to(n->gradient, n->parents[0]->gradient);
+				if (s != TENSOR_OK) {
+					return s;
+				}
+			}
+			if (n->parents[1]->requires_grad) {
+				s = tensor_sum_over_broadcast_axes_add_to(n->gradient, n->parents[1]->gradient);
+				if (s != TENSOR_OK) {
+					return s;
+				}
+			}
+		}; break;
+		case NODE_OP_RELU: {
+			for (size_t j = 0; j < t->list[i]->input_count; j++) {
+				if (n->parents[j]->requires_grad) {
+					s = tensor_relu_backward_add_to(n->parents[j]->value, n->gradient, n->parents[j]->gradient);
+					if (s != TENSOR_OK) {
+						return s;
+					}
+				}
+			}
+		}; break;
+		case NODE_OP_MATMUL: {
+			struct node *a = n->parents[0];
+			struct node *b = n->parents[1];
+			if (a->requires_grad == true) {
+				struct tensor *b_transposed = tensor_transpose(b->value);
+				if (b_transposed == NULL) {
+					return tensor_last_error()->status;
+				}
+				s = tensor_matmul_add_to(n->gradient, b_transposed, a->gradient); /* dA += dC @ BT */
+				if (s != TENSOR_OK) {
+					return s;
+				}
+				tensor_free(b_transposed);
+			}
+			if (b->requires_grad == true) {
+				struct tensor *a_transposed = tensor_transpose(a->value);
+				if (a_transposed == NULL) {
+					return tensor_last_error()->status;
+				}
+				s = tensor_matmul_add_to(a_transposed, n->gradient, b->gradient); /* dB += AT @ dC */
+				if (s != TENSOR_OK) {
+					return s;
+				}
+				tensor_free(a_transposed);
+			}
+			break;
+		}
+		case NODE_OP_SOFTMAX_CE_HARD_LABELS: {
+			return TENSOR_ERR_NOT_IMPLEMENTED;
+		}; break;
+		case NODE_OP_SOFTMAX_CE_SOFT_LABELS: {
+			if (n->parents[0]->requires_grad) {
+				s = tensor_softmax_cross_entropy_soft_labels_backward_add_to(n->saved, n->parents[1]->value, n->gradient, n->parents[0]->gradient);
+				if (s != TENSOR_OK) {
+					return s;
+				}
+			}
+		}; break;
+		case NODE_OP_LEAF: {
+		}; break;
+		}
+	}
+	return s;
+}
+
+enum tensor_status node_zero_grad(struct node *param) {
+	CHECK_OR_RETURN_STATUS(param != NULL, TENSOR_ERR_ARGUMENT, "node with the parameter values is set to NULL");
+	CHECK_OR_RETURN_STATUS(param->value != NULL, TENSOR_ERR_ARGUMENT, "parameter node value is set to NULL");
+	if (param->requires_grad == false) {
+		return TENSOR_OK;
+	}
+	INTERNAL_ASSERT(param->gradient != NULL, "parameter node requires gradients yet the gradients field is set to NULL");
+
+	return tensor_fill_in_place(param->gradient, 0.0f);
+}
+
 /* value -= learning_rate × grad */
-enum tensor_status node_sgd_step(struct node *param, float learning_rate);
+enum tensor_status node_sgd_step(struct node *param, float learning_rate) {
+	CHECK_OR_RETURN_STATUS(param != NULL, TENSOR_ERR_ARGUMENT, "node with the parameter values is set to NULL");
+	CHECK_OR_RETURN_STATUS(learning_rate > 0 && isfinite(learning_rate), TENSOR_ERR_ARGUMENT, "learning rate must be positive and finite");
+	if (param->requires_grad == false) {
+		return TENSOR_OK;
+	}
+	INTERNAL_ASSERT(param->gradient != NULL, "parameter node requires gradients yet the gradients field is set to NULL");
+
+	return tensor_sgd_update(param->gradient, learning_rate, param->value);
+}
