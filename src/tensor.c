@@ -1278,10 +1278,91 @@ enum tensor_status tensor_mse_backward_add_to(const struct tensor *input, const 
 	return TENSOR_OK;
 }
 
+enum tensor_status tensor_softmax_cross_entropy_hard_labels(const struct tensor *logits, const struct tensor_indices *labels, struct tensor *loss_out, struct tensor *probabilities_saved) {
+	CHECK_OR_RETURN_STATUS(logits != NULL, TENSOR_ERR_ARGUMENT, "logits tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(labels != NULL, TENSOR_ERR_ARGUMENT, "labels set to NULL");
+	CHECK_OR_RETURN_STATUS(loss_out != NULL, TENSOR_ERR_ARGUMENT, "loss output tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(logits->ndims == 2, TENSOR_ERR_SHAPE, "logits must be [N, C], got %zu dims", logits->ndims);
+
+	const size_t n_labels = logits->dims[0];
+	const size_t n_classes = logits->dims[1];
+
+	CHECK_OR_RETURN_STATUS(labels->ndims == 2 && labels->dims[0] == n_labels && labels->dims[1] == 1, TENSOR_ERR_SHAPE, "labels must be [%zu, 1]", n_labels);
+	CHECK_OR_RETURN_STATUS(loss_out->ndims == 2 && loss_out->dims[0] == 1 && loss_out->dims[1] == 1, TENSOR_ERR_SHAPE, "loss output must be [1, 1]");
+	if (probabilities_saved != NULL) {
+		CHECK_OR_RETURN_STATUS(probabilities_saved->ndims == 2 && probabilities_saved->dims[0] == n_labels && probabilities_saved->dims[1] == n_classes, TENSOR_ERR_SHAPE, "probabilities_saved must be [%zu, %zu]", n_labels, n_classes);
+		CHECK_OR_RETURN_STATUS(probabilities_saved->strides[0] != 0 && probabilities_saved->strides[1] != 0, TENSOR_ERR_LAYOUT, "probabilities_saved is an expanded view, cannot write to it");
+	}
+	for (size_t i = 0; i < n_labels; i++) {
+		CHECK_OR_RETURN_STATUS(labels->data_ptr[i] < n_classes, TENSOR_ERR_ARGUMENT, "label %zu is %zu, must be in [0, %zu)", i, labels->data_ptr[i], n_classes);
+	}
+
+	const size_t column_stride = logits->strides[1];
+	double loss = 0.0;
+	for (size_t i = 0; i < n_labels; i++) {
+		const float *row = logits->data_ptr + i * logits->strides[0];
+
+		float max = row[0];
+		for (size_t j = 1; j < n_classes; j++) {
+			if (row[j * column_stride] > max) {
+				max = row[j * column_stride];
+			}
+		}
+		float sum = 0.0f;
+		for (size_t j = 0; j < n_classes; j++) {
+			sum += expf(row[j * column_stride] - max);
+		}
+		const float log_sum_exp = logf(sum);
+
+		if (probabilities_saved != NULL) {
+			float *probabilities_row = probabilities_saved->data_ptr + i * probabilities_saved->strides[0];
+			for (size_t j = 0; j < n_classes; j++) {
+				probabilities_row[j * probabilities_saved->strides[1]] = expf(row[j * column_stride] - max) / sum;
+			}
+		}
+		/* loss for one row = -(z[label] - max - log_sum_exp) */
+		const float correct_logit = row[labels->data_ptr[i] * column_stride];
+		loss += -((double)correct_logit - (double)max - (double)log_sum_exp);
+	}
+	loss_out->data_ptr[0] = (float)(loss / (double)n_labels);
+	return TENSOR_OK;
+}
+
+enum tensor_status tensor_softmax_cross_entropy_hard_labels_backward_add_to(const struct tensor *probabilities_saved, const struct tensor_indices *labels, const struct tensor *grad_out, struct tensor *grad_in) {
+	CHECK_OR_RETURN_STATUS(probabilities_saved != NULL, TENSOR_ERR_ARGUMENT, "saved probabilities set to NULL");
+	CHECK_OR_RETURN_STATUS(labels != NULL, TENSOR_ERR_ARGUMENT, "labels set to NULL");
+	CHECK_OR_RETURN_STATUS(grad_out != NULL, TENSOR_ERR_ARGUMENT, "gradient of the output set to NULL");
+	CHECK_OR_RETURN_STATUS(grad_in != NULL, TENSOR_ERR_ARGUMENT, "gradient of the input set to NULL");
+	CHECK_OR_RETURN_STATUS(probabilities_saved->ndims == 2, TENSOR_ERR_SHAPE, "saved probabilities must be [N, C], got %zu dims", probabilities_saved->ndims);
+
+	const size_t n_labels = probabilities_saved->dims[0];
+	const size_t n_classes = probabilities_saved->dims[1];
+
+	CHECK_OR_RETURN_STATUS(labels->ndims == 2 && labels->dims[0] == n_labels && labels->dims[1] == 1, TENSOR_ERR_SHAPE, "labels must be [%zu, 1]", n_labels);
+	CHECK_OR_RETURN_STATUS(grad_out->ndims == 2 && grad_out->dims[0] == 1 && grad_out->dims[1] == 1, TENSOR_ERR_SHAPE, "gradient of the output must be [1, 1]");
+	CHECK_OR_RETURN_STATUS(grad_in->ndims == 2 && grad_in->dims[0] == n_labels && grad_in->dims[1] == n_classes, TENSOR_ERR_SHAPE, "gradient of the input must be [%zu, %zu]", n_labels, n_classes);
+	CHECK_OR_RETURN_STATUS(grad_in->strides[0] != 0 && grad_in->strides[1] != 0, TENSOR_ERR_LAYOUT, "gradient of the input is an expanded view, cannot write to it");
+	for (size_t i = 0; i < n_labels; i++) {
+		CHECK_OR_RETURN_STATUS(labels->data_ptr[i] < n_classes, TENSOR_ERR_ARGUMENT, "label %zu is %zu, must be in [0, %zu)", i, labels->data_ptr[i], n_classes);
+	}
+
+	/* grad_in += grad_out * (p - one_hot(label)) / N */
+	const float scale = grad_out->data_ptr[0] / (float)n_labels;
+	for (size_t i = 0; i < n_labels; i++) {
+		const float *probabilities_row = probabilities_saved->data_ptr + i * probabilities_saved->strides[0];
+		float *grad_row = grad_in->data_ptr + i * grad_in->strides[0];
+		for (size_t j = 0; j < n_classes; j++) {
+			const float target = (j == labels->data_ptr[i]) ? 1.0f : 0.0f;
+			grad_row[j * grad_in->strides[1]] += scale * (probabilities_row[j * probabilities_saved->strides[1]] - target);
+		}
+	}
+	return TENSOR_OK;
+}
+
 // this accepts hard labels - [indices of the proper lables]
 // assumes the class axis in 1 - if not use tensor_permutation and tensor_clone to make a new contiguous tensor
 // so the intended shape of the logit tensor is 2D
-enum tensor_status tensor_softmax_cross_entropy_hard_labels(const struct tensor *logits, const size_t n_labels, const size_t n_classes, const size_t *labels, struct tensor *loss_out, struct tensor *probabilities_saved) {
+enum tensor_status tensor_softmax_cross_entropy_hard_raw_labels(const struct tensor *logits, const size_t n_labels, const size_t n_classes, const size_t *labels, struct tensor *loss_out, struct tensor *probabilities_saved) {
 	CHECK_OR_RETURN_STATUS(logits != NULL, TENSOR_ERR_ARGUMENT, "tensor with logit inputs set to NULL");
 	CHECK_OR_RETURN_STATUS(labels != NULL, TENSOR_ERR_ARGUMENT, "labels are set to NULL");
 	CHECK_OR_RETURN_STATUS(n_labels > 0, TENSOR_ERR_ARGUMENT, "number of labels set zero");
@@ -1326,7 +1407,7 @@ enum tensor_status tensor_softmax_cross_entropy_hard_labels(const struct tensor 
 }
 
 // this assumes the mean reduction from it's respective forward function
-enum tensor_status tensor_softmax_cross_entropy_hard_labels_backward_add_to(const struct tensor *probabilities_saved, const size_t n_labels, const size_t n_classes, const size_t *labels, const struct tensor *grad_out, struct tensor *grad_in) {
+enum tensor_status tensor_softmax_cross_entropy_hard_raw_labels_backward_add_to(const struct tensor *probabilities_saved, const size_t n_labels, const size_t n_classes, const size_t *labels, const struct tensor *grad_out, struct tensor *grad_in) {
 	CHECK_OR_RETURN_STATUS(probabilities_saved != NULL, TENSOR_ERR_ARGUMENT, "tensor with saved probabilities set to NULL");
 	CHECK_OR_RETURN_STATUS(n_labels > 0, TENSOR_ERR_ARGUMENT, "number of labels set zero");
 	CHECK_OR_RETURN_STATUS(n_classes > 0, TENSOR_ERR_ARGUMENT, "number of classes set zero");
@@ -1659,6 +1740,32 @@ static double row_soft_cross_entropy(const float *logits_row, size_t logits_stri
 		log_loss += -((targets_row[j * targets_stride]) * ((logits_row[j * logits_stride]) - max - log_sum_exp));
 	}
 	return log_loss;
+}
+
+enum tensor_status compute_matmul_shape(const struct tensor *a, const struct tensor *b, size_t *out_ndims, size_t *out_dims) {
+	CHECK_OR_RETURN_STATUS(a != NULL, TENSOR_ERR_ARGUMENT, "input tensor 'a' set to NULL");
+	CHECK_OR_RETURN_STATUS(b != NULL, TENSOR_ERR_ARGUMENT, "input tensor 'b' set to NULL");
+	CHECK_OR_RETURN_STATUS(out_ndims != NULL, TENSOR_ERR_ARGUMENT, "input 'out_ndims' set to NULL");
+	CHECK_OR_RETURN_STATUS(out_dims != NULL, TENSOR_ERR_ARGUMENT, "input 'out_dims' set to NULL");
+	CHECK_OR_RETURN_STATUS(a->ndims >= 2, TENSOR_ERR_SHAPE, "tensor 'a' must have two or more dimensions");
+	CHECK_OR_RETURN_STATUS(b->ndims >= 2, TENSOR_ERR_SHAPE, "tensor 'b' must have two or more dimensions");
+	CHECK_OR_RETURN_STATUS(a->dims[a->ndims - 1] == b->dims[b->ndims - 2], TENSOR_ERR_SHAPE, "tensors'a' and 'b' have incompatible dimensions, inner dimensions differ: 'a' has %zu columns, 'b' has %zu rows", a->dims[a->ndims - 1], b->dims[b->ndims - 2]);
+
+	size_t resulting_ndims = 0;
+	size_t resulting_dims[MAX_DIMS] = {0};
+
+	enum tensor_status s = compute_broadcast_shape(a->ndims - 2, a->dims, b->ndims - 2, b->dims, &resulting_ndims, resulting_dims);
+	if (s != TENSOR_OK) {
+		return s;
+	}
+	resulting_ndims = resulting_ndims + 2;
+	resulting_dims[resulting_ndims - 2] = a->dims[a->ndims - 2];
+	resulting_dims[resulting_ndims - 1] = b->dims[b->ndims - 1];
+
+	memcpy(out_dims, resulting_dims, resulting_ndims * sizeof(size_t));
+	*out_ndims = resulting_ndims;
+
+	return TENSOR_OK;
 }
 
 /* ------------------------------------------------------------------------------------------------------------------------ */
