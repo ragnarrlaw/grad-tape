@@ -52,14 +52,9 @@ enum node_operation {
 	NODE_OP_LEAF = 0, // for any node without parents
 	NODE_OP_ADD,
 	NODE_OP_MATMUL,
-	NODE_OP_SUB,
-	NODE_OP_DIV,
 	NODE_OP_RELU,
-	NODE_OP_TANH,
-	NODE_OP_MSE,
-	NODE_OP_SOFTMAX,
-	NODE_OP_SOFTMAX_CE,
-	NODE_OP_SIGMOID,
+	NODE_OP_SOFTMAX_CE_HARD_LABELS,
+	NODE_OP_SOFTMAX_CE_SOFT_LABELS,
 };
 
 struct node {
@@ -77,6 +72,8 @@ struct tape {
 	size_t length;
 	size_t capacity;
 };
+
+enum tensor_status compute_matmul_shape(const struct tensor *a, const struct tensor *b, size_t *out_ndims, size_t *out_dims);
 
 #if defined(__GNUC__) || defined(__clang__)
 #define TENSOR_UNLIKELY(x) __builtin_expect(!!(x), 0)
