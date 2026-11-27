@@ -6,6 +6,7 @@ BUILD  := build
 
 # if you make a new file add it to this as well
 SOURCES := src/error.c \
+           src/internal.c \
            src/storage.c \
            src/tensor.c \
            src/tape.c \
