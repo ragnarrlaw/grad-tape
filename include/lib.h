@@ -17,12 +17,30 @@ struct tape;
 struct node;
 struct tensor_error;
 struct tensor_info;
-struct tensor_indices;
-struct tensor_indices_info;
 
-typedef float (*tensor_binary_op_fn)(float a, float b);
-typedef float (*tensor_unary_op_fn)(float a);
-typedef float (*tensor_scalar_op_fn)(float a, float b);
+enum tensor_unary_op_type {
+	TENSOR_UNARY_OP_SQUARE,
+	TENSOR_UNARY_OP_TANH,
+	TENSOR_UNARY_OP_RELU,
+};
+
+enum tensor_binary_op_type {
+	TENSOR_BINARY_OP_ADD,
+	TENSOR_BINARY_OP_SUB,
+	TENSOR_BINARY_OP_MUL,
+	TENSOR_BINARY_OP_DIV,
+	TENSOR_BINARY_OP_MAXIMUM,
+	TENSOR_BINARY_OP_MINIMUM,
+};
+
+enum tensor_data_type {
+	DATA_TYPE_FLOAT32 = 0, /* a calloc'd tensor struct defaults to float32 */
+	DATA_TYPE_INT64,
+	// the following types come later:
+	// DATA_TYPE_FLOAT64 — double-precision gradient checks (v1.1.0)
+	// DATA_TYPE_FLOAT16 / DATA_TYPE_BFLOAT16 — GPU, mixed precision (v2.0.0)
+	// DATA_TYPE_INT8, DATA_TYPE_INT4 (packed) — quantized inference */
+};
 
 enum tensor_status {
 	TENSOR_OK = 0,				/* success: always 0, so `if (status)` means "failed" */
@@ -33,24 +51,19 @@ enum tensor_status {
 	TENSOR_ERR_ALLOC,			/* malloc / aligned_alloc returned NULL */
 	TENSOR_ERR_IO,				/* a file couldn't be opened or read, or has the wrong format (the MNIST loader) */
 	TENSOR_ERR_NOT_IMPLEMENTED, /* a stub, so calling it fails loudly instead of doing nothing */
+	TENSOR_ERR_DTYPE,			/* data type errors */
 	TENSOR_ERR_INTERNAL,		/* a bug inside the library (used by INTERNAL_ASSERT just before it aborts) */
 };
 
 struct tensor_info {
-	const float *data_ptr;
+	const void *data_ptr;
+	enum tensor_data_type dtype;
 	size_t n_elements;
 	size_t ndims;
 	size_t dims[MAX_DIMS];
 	size_t strides[MAX_DIMS];
 	bool is_contiguous;
 	bool is_view;
-};
-
-struct tensor_indices_info {
-	const size_t *data_ptr;
-	size_t n_elements;
-	size_t ndims;
-	size_t dims[MAX_DIMS];
 };
 
 struct tensor_slice_range {
@@ -90,8 +103,9 @@ const struct tensor *node_gradients(const struct node *n);
 bool node_requires_gradients(const struct node *n);
 struct node *node_op_matmul(struct tape *t, struct node *a, struct node *b);
 struct node *node_op_add(struct tape *t, struct node *a, struct node *b);
+struct node *node_op_tanh(struct tape *t, struct node *x);
 struct node *node_op_relu(struct tape *t, struct node *x);
-struct node *node_op_softmax_cross_entropy_hard_labels(struct tape *t, struct node *logits, struct node *labels);
+struct node *node_op_softmax_cross_entropy_hard_labels(struct tape *t, struct node *logits, struct node *labels); /* labels -> int64 */
 struct node *node_op_softmax_cross_entropy_soft_labels(struct tape *t, struct node *logits, struct node *targets);
 struct node *node_op_mse(struct tape *t, struct node *y_hat, struct node *y); // y_hat is the prediction
 enum tensor_status node_zero_grad(struct node *param);
@@ -109,33 +123,34 @@ void rng_linear_block_fill_uniform_f32(struct rand_state *r, float *dst, size_t 
 void rng_linear_block_fill_normal_f32(struct rand_state *r, float *dst, size_t n, float mean, float stddev);
 void rng_shuffle_float_array(struct rand_state *r, float *arr, size_t n);
 
+enum tensor_data_type tensor_dtype(const struct tensor *t);
 size_t tensor_nelements(const struct tensor *t);
 size_t tensor_ndims(const struct tensor *t);
 const size_t *tensor_dims(const struct tensor *t);
 const size_t *tensor_strides(const struct tensor *t);
 enum tensor_status tensor_info(const struct tensor *t, struct tensor_info *out);
-struct tensor *tensor_init(const size_t ndims, const size_t *dims);
-struct tensor *tensor_init_bias(size_t n_outptus);
-struct tensor *tensor_init_fill(const size_t ndims, const size_t *dims, float value);
-struct tensor *tensor_init_zero(const size_t ndims, const size_t *dims);
-struct tensor *tensor_init_one(const size_t ndims, const size_t *dims);
-struct tensor *tensor_init_eye(const size_t ndims, const size_t *dims);
-struct tensor *tensor_init_rand_uniform(struct rand_state *rs, size_t ndims, const size_t *dims, float min, float max);
-struct tensor *tensor_init_rand_normal(struct rand_state *rs, size_t ndims, const size_t *dims, float mean, float stddev);
-struct tensor *tensor_init_rand_kaiming_uniform(struct rand_state *rs, size_t ndims, const size_t *dims);
-struct tensor *tensor_init_rand_kaiming_normal(struct rand_state *rs, size_t ndims, const size_t *dims);
-struct tensor *tensor_init_rand_glorot_uniform(struct rand_state *rs, size_t ndims, const size_t *dims);
-struct tensor *tensor_init_rand_glorot_normal(struct rand_state *rs, size_t ndims, const size_t *dims);
+struct tensor *tensor_init(enum tensor_data_type dtype, const size_t ndims, const size_t *dims);
+struct tensor *tensor_init_bias(enum tensor_data_type dtype, size_t n_outputs);
+struct tensor *tensor_init_fill_f32(size_t ndims, const size_t *dims, float value);
+struct tensor *tensor_init_fill_i64(size_t ndims, const size_t *dims, int64_t value);
+struct tensor *tensor_init_zero(enum tensor_data_type dtype, const size_t ndims, const size_t *dims);
+struct tensor *tensor_init_one(enum tensor_data_type dtype, const size_t ndims, const size_t *dims);
+struct tensor *tensor_init_eye(enum tensor_data_type dtype, const size_t ndims, const size_t *dims);
+struct tensor *tensor_init_rand_uniform_f32(struct rand_state *rs, size_t ndims, const size_t *dims, float min, float max);
+struct tensor *tensor_init_rand_normal_f32(struct rand_state *rs, size_t ndims, const size_t *dims, float mean, float stddev);
+struct tensor *tensor_init_rand_kaiming_uniform_f32(struct rand_state *rs, size_t ndims, const size_t *dims);
+struct tensor *tensor_init_rand_kaiming_normal_f32(struct rand_state *rs, size_t ndims, const size_t *dims);
+struct tensor *tensor_init_rand_glorot_uniform_f32(struct rand_state *rs, size_t ndims, const size_t *dims);
+struct tensor *tensor_init_rand_glorot_normal_f32(struct rand_state *rs, size_t ndims, const size_t *dims);
 struct tensor *tensor_clone(const struct tensor *src);
 struct tensor *tensor_copy(const struct tensor *src);
-struct tensor *tensor_wrap(float *block, size_t n_elements, size_t size, size_t ndims, const size_t *dims, const size_t *strides);
-enum tensor_status tensor_fill_in_place(struct tensor *t, float value);
+struct tensor *tensor_wrap(enum tensor_data_type dtype, void *block, size_t size_in_bytes, size_t ndims, const size_t *dims, const size_t *strides);
+enum tensor_status tensor_fill_in_place_f32(struct tensor *t, float value);
+enum tensor_status tensor_fill_in_place_i64(struct tensor *t, int64_t value);
+enum tensor_status tensor_fill_zero_in_place(struct tensor *t);
+enum tensor_status tensor_fill_one_in_place(struct tensor *t);
 enum tensor_status tensor_copy_to(const struct tensor *src, struct tensor *dst);
 void tensor_free(struct tensor *t);
-
-struct tensor_indices *tensor_indices_init(size_t ndims, const size_t *dims);
-void tensor_indices_free(struct tensor_indices *t);
-enum tensor_status tensor_indices_info(const struct tensor_indices *t_i, struct tensor_indices_info *info_out);
 
 enum tensor_status tensor_add(const struct tensor *a, const struct tensor *b, struct tensor *out);
 enum tensor_status tensor_sub(const struct tensor *a, const struct tensor *b, struct tensor *out);
@@ -143,16 +158,12 @@ enum tensor_status tensor_mul(const struct tensor *a, const struct tensor *b, st
 enum tensor_status tensor_div(const struct tensor *a, const struct tensor *b, struct tensor *out);
 enum tensor_status tensor_maximum(const struct tensor *a, const struct tensor *b, struct tensor *out);
 enum tensor_status tensor_minimum(const struct tensor *a, const struct tensor *b, struct tensor *out);
-enum tensor_status tensor_binary_op(const struct tensor *a, const struct tensor *b, struct tensor *out, tensor_binary_op_fn fn);
-enum tensor_status tensor_unary_op(const struct tensor *a, struct tensor *out, tensor_unary_op_fn fn);
+enum tensor_status tensor_binary_op(const struct tensor *a, const struct tensor *b, struct tensor *out, enum tensor_binary_op_type op);
 
-enum tensor_status tensor_add_scalar(const struct tensor *a, float val, struct tensor *out);
-enum tensor_status tensor_sub_scalar(const struct tensor *a, float val, struct tensor *out);
-enum tensor_status tensor_div_scalar(const struct tensor *a, float val, struct tensor *out);
-enum tensor_status tensor_mul_scalar(const struct tensor *a, float val, struct tensor *out);
-enum tensor_status tensor_maximum_scalar(const struct tensor *a, float val, struct tensor *out);
-enum tensor_status tensor_minimum_scalar(const struct tensor *a, float val, struct tensor *out);
-enum tensor_status tensor_scalar_op(const struct tensor *a, struct tensor *out, float scalar, tensor_scalar_op_fn fn);
+enum tensor_status tensor_unary_op(const struct tensor *a, struct tensor *out, enum tensor_unary_op_type op);
+
+enum tensor_status tensor_scalar_op_f32(const struct tensor *a, struct tensor *out, float scalar, enum tensor_binary_op_type op);
+enum tensor_status tensor_scalar_op_i64(const struct tensor *a, struct tensor *out, int64_t scalar, enum tensor_binary_op_type op);
 
 struct tensor *tensor_sum_along_axis(const struct tensor *a, size_t axis);
 enum tensor_status tensor_sum_along_axis_and_add_to(const struct tensor *src, size_t axis, struct tensor *dst);
@@ -160,11 +171,12 @@ enum tensor_status tensor_sum_along_axis_and_add_to(const struct tensor *src, si
 enum tensor_status tensor_matmul(const struct tensor *a, const struct tensor *b, struct tensor *out);
 
 // axis_order take the INDICES of the dimensions to swap -> [0, 1, 2, 3, 4, 5, 6, 7] -> [0, 3, 1, 5, 4, 2, 6, 7]
-struct tensor *tensor_permutate(const struct tensor *src, size_t n_dims, size_t *axis_order);
+struct tensor *tensor_permutate(const struct tensor *src, size_t n_dims, size_t axis_order[MAX_DIMS]);
 // axis_to_swap and axis_to_swap_with take the INDICES of the dimensions to swap
 struct tensor *tensor_swapaxes(const struct tensor *src, size_t axis_to_swap, size_t axis_to_swap_with);
 
-enum tensor_status tensor_item(const struct tensor *src, float *value); // return the value of a [1, 1] - single element tensor
+enum tensor_status tensor_item_f32(const struct tensor *src, float *value);	  // return the value of a [1, 1] - single element tensor
+enum tensor_status tensor_item_i64(const struct tensor *src, int64_t *value); // return the value of a [1, 1] - single element tensor
 
 enum tensor_status tensor_matmul_add_to(const struct tensor *a, const struct tensor *b, struct tensor *out);
 enum tensor_status tensor_sum_over_broadcast_axes_add_to(const struct tensor *src, struct tensor *broadcasted);
@@ -176,20 +188,17 @@ enum tensor_status tensor_tanh_backward_add_to(const struct tensor *output, cons
 enum tensor_status tensor_mse(const struct tensor *pred, const struct tensor *target, struct tensor *loss_out);
 enum tensor_status tensor_mse_backward_add_to(const struct tensor *input, const struct tensor *target, const struct tensor *grad_out, struct tensor *grad_in);
 
-enum tensor_status tensor_softmax_cross_entropy_hard_labels(const struct tensor *logits, const struct tensor_indices *labels, struct tensor *loss_out, struct tensor *probabilities_saved);
-enum tensor_status tensor_softmax_cross_entropy_hard_labels_backward_add_to(const struct tensor *probabilities_saved, const struct tensor_indices *labels, const struct tensor *grad_out, struct tensor *grad_in);
-
-enum tensor_status tensor_softmax_cross_entropy_hard_raw_labels(const struct tensor *logits, const size_t n_labels, const size_t n_classes, const size_t *labels, struct tensor *loss_out, struct tensor *probabilities_saved);
-enum tensor_status tensor_softmax_cross_entropy_hard_raw_labels_backward_add_to(const struct tensor *probabilities_saved, const size_t n_labels, const size_t n_classes, const size_t *labels, const struct tensor *grad_out, struct tensor *grad_in);
+enum tensor_status tensor_softmax_cross_entropy_hard_labels(const struct tensor *logits, const struct tensor *labels, struct tensor *loss_out, struct tensor *probabilities_saved);						   /* labels -> int64 */
+enum tensor_status tensor_softmax_cross_entropy_hard_labels_backward_add_to(const struct tensor *probabilities_saved, const struct tensor *labels, const struct tensor *grad_out, struct tensor *grad_in); /* labels -> int64 */
 enum tensor_status tensor_softmax_cross_entropy_soft_labels(const struct tensor *logits, const struct tensor *targets, struct tensor *loss_out, struct tensor *probabilities_saved);
 enum tensor_status tensor_softmax_cross_entropy_soft_labels_backward_add_to(const struct tensor *probabilities_saved, const struct tensor *targets, const struct tensor *grad_out, struct tensor *grad_in);
 
-enum tensor_status tensor_argmax_along_axis(const struct tensor *src, size_t axis, struct tensor_indices *out);
+enum tensor_status tensor_argmax_along_axis(const struct tensor *src, size_t axis, struct tensor *out); /* out -> int64 */
 enum tensor_status tensor_argmax_global(const struct tensor *src, size_t *index_out);
 
 enum tensor_status tensor_sgd_update(const struct tensor *grad, float learning_rate, struct tensor *param);
 
-enum tensor_status tensor_one_hot_encode(const size_t *labels, const size_t n_labels, const size_t n_classes, struct tensor *out);
+enum tensor_status tensor_one_hot_encode(const struct tensor *labels, struct tensor *out); /* labels -> int64 */
 
 struct tensor *tensor_view(const struct tensor *src, size_t offset, const size_t ndims, const size_t *dims, const size_t *strides);
 struct tensor *tensor_reshape(const struct tensor *a, const size_t ndims, const size_t *dims);
@@ -199,5 +208,8 @@ struct tensor *tensor_slice(const struct tensor *src, size_t n_ranges, const str
 struct tensor *tensor_slice_dim(const struct tensor *src, const size_t dim_to_slice, const size_t start, const size_t end, const size_t step);
 struct tensor *tensor_expand(const struct tensor *src, size_t ndims, const size_t *dims);
 enum tensor_status compute_broadcast_tensor_shape(const struct tensor *a, const struct tensor *b, size_t *out_ndims, size_t *out_dims);
+
+/* counts how many positions in two tensors hold the same value */
+enum tensor_status tensor_count_equal(const struct tensor *a, const struct tensor *b, size_t *count_out);
 
 #endif // !LIB_H
