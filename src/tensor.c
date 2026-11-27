@@ -1,26 +1,172 @@
 #include "internal.h"
 #include "lib.h"
-#include <iso646.h>
-#include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <tgmath.h>
 
 /* ------------------------------------------------------------------------------------------------------------------------ */
 
 #define FLAG_TENSOR_CONTIGUOUS (1u << 0) // (0000 0001)
 #define FLAG_TENSOR_VIEW (1u << 1)		 // (0000 0010)
 
+#define MAXIMUM(x, y) (((x) != (x)) ? (x) : ((y) != (y)) ? (y) : ((x) > (y) ? (x) : (y)))
+#define MINIMUM(x, y) (((x) != (x)) ? (x) : ((y) != (y)) ? (y) : ((x) < (y) ? (x) : (y)))
+
+#define SCALAR_OP_CONTIGUOUS_LOOP(TYPE, EXPRESSION)                                                                                                                                                                                                                                                                                                                                                                                                                                                                \
+	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *src_data_ = (const TYPE *)src->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+		TYPE *out_data_ = (TYPE *)out->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+		const TYPE y = (TYPE)scalar;                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+		for (size_t i_ = 0; i_ < src->n_elements; i_++) {                                                                                                                                                                                                                                                                                                                                                                                                                                                          \
+			const TYPE x = src_data_[i_];                                                                                                                                                                                                                                                                                                                                                                                                                                                                          \
+			out_data_[i_] = (TYPE)(EXPRESSION);                                                                                                                                                                                                                                                                                                                                                                                                                                                                    \
+		}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          \
+	} while (0)
+
+#define SCALAR_OP_STRIDED_LOOP(TYPE, EXPRESSION)                                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *src_data_ = (const TYPE *)src->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+		TYPE *out_data_ = (TYPE *)out->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+		const TYPE y = (TYPE)scalar;                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+		size_t idx_[MAX_DIMS] = {0};                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+		do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+			const TYPE x = src_data_[index_to_offset(src->ndims, src->strides, idx_)];                                                                                                                                                                                                                                                                                                                                                                                                                             \
+			out_data_[index_to_offset(out->ndims, out->strides, idx_)] = (TYPE)(EXPRESSION);                                                                                                                                                                                                                                                                                                                                                                                                                       \
+		} while (index_advance(src->ndims, src->dims, idx_));                                                                                                                                                                                                                                                                                                                                                                                                                                                      \
+	} while (0)
+
+/* ---- the loops: written once, for any element type ---- */
+#define BINARY_OP_CONTIGUOUS_LOOP(TYPE, EXPRESSION)                                                                                                                                                                                                                                                                                                                                                                                                                                                                \
+	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *a_data_ = (const TYPE *)a->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *b_data_ = (const TYPE *)b->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		TYPE *out_data_ = (TYPE *)out->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+		for (size_t i_ = 0; i_ < a->n_elements; i_++) {                                                                                                                                                                                                                                                                                                                                                                                                                                                            \
+			const TYPE x = a_data_[i_];                                                                                                                                                                                                                                                                                                                                                                                                                                                                            \
+			const TYPE y = b_data_[i_];                                                                                                                                                                                                                                                                                                                                                                                                                                                                            \
+			out_data_[i_] = (TYPE)(EXPRESSION);                                                                                                                                                                                                                                                                                                                                                                                                                                                                    \
+		}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          \
+	} while (0)
+
+#define BINARY_OP_STRIDED_LOOP(TYPE, EXPRESSION)                                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *a_data_ = (const TYPE *)a->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *b_data_ = (const TYPE *)b->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		TYPE *out_data_ = (TYPE *)out->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+		size_t idx_[MAX_DIMS] = {0};                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+		do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+			const TYPE x = a_data_[index_to_offset(broadcast_ndims, a_op_strides, idx_)];                                                                                                                                                                                                                                                                                                                                                                                                                          \
+			const TYPE y = b_data_[index_to_offset(broadcast_ndims, b_op_strides, idx_)];                                                                                                                                                                                                                                                                                                                                                                                                                          \
+			out_data_[index_to_offset(broadcast_ndims, out->strides, idx_)] = (TYPE)(EXPRESSION);                                                                                                                                                                                                                                                                                                                                                                                                                  \
+		} while (index_advance(broadcast_ndims, broadcast_dims, idx_));                                                                                                                                                                                                                                                                                                                                                                                                                                            \
+	} while (0)
+
+/* ---- the binary operations: listed once ---- */
+#define DISPATCH_BINARY_OP(LOOP, TYPE)                                                                                                                                                                                                                                                                                                                                                                                                                                                                             \
+	switch (op) {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  \
+	case TENSOR_BINARY_OP_ADD:                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+		LOOP(TYPE, x + y);                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         \
+		break;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+	case TENSOR_BINARY_OP_SUB:                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+		LOOP(TYPE, x - y);                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         \
+		break;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+	case TENSOR_BINARY_OP_MUL:                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+		LOOP(TYPE, x * y);                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         \
+		break;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+	case TENSOR_BINARY_OP_DIV:                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+		LOOP(TYPE, x / y);                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         \
+		break;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+	case TENSOR_BINARY_OP_MAXIMUM:                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 \
+		LOOP(TYPE, MAXIMUM(x, y));                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 \
+		break;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+	case TENSOR_BINARY_OP_MINIMUM:                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 \
+		LOOP(TYPE, MINIMUM(x, y));                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 \
+		break;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+	}
+
+/* ---- the types: listed once for binary ops ---- */
+#define DISPATCH_BINARY_OP_FOR_DTYPES(DTYPE, LOOP)                                                                                                                                                                                                                                                                                                                                                                                                                                                                 \
+	switch (DTYPE) {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+	case DATA_TYPE_FLOAT32:                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        \
+		DISPATCH_BINARY_OP(LOOP, float);                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		break;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+	case DATA_TYPE_INT64:                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          \
+		DISPATCH_BINARY_OP(LOOP, int64_t);                                                                                                                                                                                                                                                                                                                                                                                                                                                                         \
+		break;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+	default:                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+		break;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+	}
+
+#define UNARY_CONTIGUOUS_LOOP(TYPE, EXPRESSION)                                                                                                                                                                                                                                                                                                                                                                                                                                                                    \
+	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *src_data_ = (const TYPE *)src->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+		TYPE *out_data_ = (TYPE *)out->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+		for (size_t i_ = 0; i_ < src->n_elements; i_++) {                                                                                                                                                                                                                                                                                                                                                                                                                                                          \
+			const TYPE x = src_data_[i_];                                                                                                                                                                                                                                                                                                                                                                                                                                                                          \
+			out_data_[i_] = (TYPE)(EXPRESSION);                                                                                                                                                                                                                                                                                                                                                                                                                                                                    \
+		}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          \
+	} while (0)
+
+#define UNARY_STRIDED_LOOP(TYPE, EXPRESSION)                                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *src_data_ = (const TYPE *)src->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+		TYPE *out_data_ = (TYPE *)out->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+		size_t idx_[MAX_DIMS] = {0};                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+		do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+			const TYPE x = src_data_[index_to_offset(src->ndims, src->strides, idx_)];                                                                                                                                                                                                                                                                                                                                                                                                                             \
+			out_data_[index_to_offset(out->ndims, out->strides, idx_)] = (TYPE)(EXPRESSION);                                                                                                                                                                                                                                                                                                                                                                                                                       \
+		} while (index_advance(src->ndims, src->dims, idx_));                                                                                                                                                                                                                                                                                                                                                                                                                                                      \
+	} while (0)
+
+/* ---- the unary operations: listed once ---- */
+#define DISPATCH_UNARY_OP(LOOP, TYPE)                                                                                                                                                                                                                                                                                                                                                                                                                                                                              \
+	switch (op) {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  \
+	case TENSOR_UNARY_OP_SQUARE:                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+		LOOP(TYPE, x * x);                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         \
+		break;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+	case TENSOR_UNARY_OP_TANH:                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+		LOOP(TYPE, tanh(x));                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+		break;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+	case TENSOR_UNARY_OP_RELU:                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+		LOOP(TYPE, MAXIMUM(x, (TYPE)0));                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		break;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+	}
+
+/* ---- the types: listed once for unary ops ---- */
+#define DISPATCH_UNARY_OP_FOR_FLOAT_DTYPES(DTYPE, LOOP)                                                                                                                                                                                                                                                                                                                                                                                                                                                            \
+	switch (DTYPE) {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+	case DATA_TYPE_FLOAT32:                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        \
+		DISPATCH_UNARY_OP(LOOP, float);                                                                                                                                                                                                                                                                                                                                                                                                                                                                            \
+		break;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+	default:                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+		break;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+	}
+
+#define DISPATCH_FN_BODY_FOR_DTYPES(DTYPE, BODY)                                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+	switch (DTYPE) {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+	case DATA_TYPE_FLOAT32:                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        \
+		BODY(float);                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+		break;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+	case DATA_TYPE_INT64:                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          \
+		BODY(int64_t);                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             \
+		break;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+	default:                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+		break; /* rejected by the dtype check */                                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+	}
+
 static enum tensor_status calculate_strides(const size_t ndims, const size_t *dims, size_t *strides_out);
 static enum tensor_status calculate_fans(const size_t ndims, const size_t *dims, size_t *fan_in, size_t *fan_out);
 static enum tensor_status calculate_total_elements(const size_t ndims, const size_t *dims, size_t *n_elements);
 // need this guy for multi-thread cases, when giving blocks of starting points to threads as starting points.
 static void unroll_flat_index(const size_t index, const size_t ndims, const size_t *dims, size_t *out_index);
-static enum tensor_status matmul_op(const struct tensor *a, const struct tensor *b, struct tensor *out, float alpha, float beta);
+static enum tensor_status matmul_op_f32(const struct tensor *a, const struct tensor *b, struct tensor *out, float alpha, float beta);
 static void mm_2d_kernel(size_t m, size_t n, size_t k, const float *a, size_t a_row_stride, size_t a_col_stride, const float *b, size_t b_row_stride, size_t b_col_stride, float *o, size_t o_row_stride, size_t o_col_stride);
 static void gemm_2d_kernel(size_t m, size_t n, size_t k, const float *a, size_t a_row_stride, size_t a_col_stride, const float *b, size_t b_row_stride, size_t b_col_stride, float *o, size_t o_row_stride, size_t o_col_stride, float alpha, float beta);
+static void gemm_2d_kernel_f32(size_t m, size_t n, size_t k, const float *a, size_t a_row_stride, size_t a_col_stride, const float *b, size_t b_row_stride, size_t b_col_stride, float *o, size_t o_row_stride, size_t o_col_stride, float alpha, float beta);
+static void gemm_2d_kernel_i64(size_t m, size_t n, size_t k, const int64_t *a, size_t a_row_stride, size_t a_col_stride, const int64_t *b, size_t b_row_stride, size_t b_col_stride, int64_t *o, size_t o_row_stride, size_t o_col_stride, int64_t alpha, int64_t beta);
 static enum tensor_status compute_expanded_tensor_strides(const struct tensor *src, const size_t ndims, const size_t *dims, size_t *strides_out);
 static enum tensor_status compute_broadcast_shape(const size_t a_ndims, const size_t *a_dims, const size_t b_ndims, const size_t *b_dims, size_t *out_ndims, size_t *out_dims);
 static enum tensor_status compute_expanded_strides(const size_t src_ndims, const size_t *src_dims, const size_t *src_strides, const size_t target_ndims, const size_t *target_dims, size_t *strides_out);
@@ -36,17 +182,14 @@ static double row_soft_cross_entropy(const float *logits_row, size_t logits_stri
 static size_t index_to_offset(const size_t ndims, const size_t *strides, const size_t *idx);
 static bool index_advance(const size_t ndims, const size_t *dims, size_t *idx);
 
-static float op_add(float a, float b);
-static float op_sub(float a, float b);
-static float op_mul(float a, float b);
-static float op_div(float a, float b);
-static float op_maximum(float a, float b);
-static float op_minimum(float a, float b);
+// put a single one (1) of a datatype into a char buffer, make sure the char buffer is large enough to hold that one value
+static void write_one(enum tensor_data_type dtype, unsigned char *out);
 
-static float op_tanh(float x);
-static float op_power(float x, float y); // x raised to the power y
+// writes the same element (given as raw bytes) into every position of t tensor
+static void fill_with_bytes(struct tensor *t, const void *value_bytes, size_t element_size);
 
-struct tensor *tensor_init(const size_t ndims, const size_t *dims) {
+struct tensor *tensor_init(enum tensor_data_type dtype, const size_t ndims, const size_t *dims) {
+	CHECK_OR_RETURN_NULL(dtype == DATA_TYPE_FLOAT32 || dtype == DATA_TYPE_INT64, TENSOR_ERR_DTYPE, "unkown data type provided %d", (int)dtype);
 	CHECK_OR_RETURN_NULL(ndims > 1, TENSOR_ERR_ARGUMENT, "number of dimension should be greater than one, got %zu", ndims);
 	CHECK_OR_RETURN_NULL(dims != NULL, TENSOR_ERR_ARGUMENT, "dimensions array set to NULL");
 
@@ -58,15 +201,18 @@ struct tensor *tensor_init(const size_t ndims, const size_t *dims) {
 	if (status != TENSOR_OK) {
 		return NULL;
 	}
+	const size_t element_size = tensor_data_type_size(dtype);
+	CHECK_OR_RETURN_NULL(total_elements <= SIZE_MAX / element_size, TENSOR_ERR_OVERFLOW, "%zu elements of %zu bytes overflow size_t", total_elements, element_size);
 
-	s = storage_init(total_elements);
-	if (!s) {
+	s = storage_init(total_elements * tensor_data_type_size(dtype));
+	if (s == NULL) {
 		goto cleanup;
 	}
 
 	t = (struct tensor *)calloc(1, sizeof(struct tensor));
 	CHECK_OR_GOTO(t != NULL, cleanup, TENSOR_ERR_ALLOC, "cannot allocate memory for a new tensor");
 
+	t->dtype = dtype;
 	t->n_elements = total_elements;
 	t->st = s;
 	t->ndims = ndims;
@@ -87,6 +233,11 @@ size_t tensor_ndims(const struct tensor *t) {
 	return t->ndims;
 }
 
+enum tensor_data_type tensor_dtype(const struct tensor *t) {
+	CHECK_OR_RETURN_VALUE(t != NULL, TENSOR_ERR_ARGUMENT, 0, "tensor is set to NULL");
+	return t->dtype;
+}
+
 size_t tensor_nelements(const struct tensor *t) {
 	CHECK_OR_RETURN_VALUE(t != NULL, TENSOR_ERR_ARGUMENT, 0, "tensor is set to NULL");
 	return t->n_elements;
@@ -105,9 +256,11 @@ const size_t *tensor_strides(const struct tensor *t) {
 enum tensor_status tensor_info(const struct tensor *t, struct tensor_info *out) {
 	CHECK_OR_RETURN_STATUS(t != NULL, TENSOR_ERR_ARGUMENT, "tensor is set to NULL");
 	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "tensor info output is set to NULL");
+
+	out->data_ptr = (const void *)t->data_ptr;
+	out->dtype = t->dtype;
 	out->ndims = t->ndims;
 	out->n_elements = t->n_elements;
-	out->data_ptr = (const float *)t->data_ptr;
 	out->is_contiguous = t->flags & FLAG_TENSOR_CONTIGUOUS;
 	out->is_view = t->flags & FLAG_TENSOR_VIEW;
 	memcpy(out->dims, t->dims, sizeof(size_t) * t->ndims);
@@ -115,113 +268,203 @@ enum tensor_status tensor_info(const struct tensor *t, struct tensor_info *out) 
 	return TENSOR_OK;
 }
 
-struct tensor *tensor_init_bias(size_t n_outputs) {
+struct tensor *tensor_init_bias(enum tensor_data_type dtype, size_t n_outputs) {
 	CHECK_OR_RETURN_NULL(n_outputs > 0, TENSOR_ERR_ARGUMENT, "number of elements in the tensor set to zero");
+	CHECK_OR_RETURN_NULL(tensor_data_type_is_floating(dtype), TENSOR_ERR_DTYPE, "bias must have a floating type, got %d", (int)dtype);
 	size_t dims[2] = {1, n_outputs};
-	return tensor_init_zero(2, dims);
+	return tensor_init_zero(dtype, 2, dims);
 }
 
-struct tensor *tensor_init_fill(const size_t ndims, const size_t *dims, float value) {
-	struct tensor *t = tensor_init(ndims, dims);
-	if (!t) {
+struct tensor *tensor_init_fill_f32(const size_t ndims, const size_t *dims, float value) {
+	struct tensor *t = tensor_init(DATA_TYPE_FLOAT32, ndims, dims);
+	if (t == NULL) {
 		return NULL;
 	}
+	float *data_ptr = tensor_f32(t);
 	for (size_t i = 0; i < t->n_elements; i++)
-		*(t->data_ptr + i) = value;
+		data_ptr[i] = value;
 	return t;
 }
 
-struct tensor *tensor_init_zero(const size_t ndims, const size_t *dims) { return tensor_init_fill(ndims, dims, 0.0f); }
+struct tensor *tensor_init_fill_i64(const size_t ndims, const size_t *dims, int64_t value) {
+	struct tensor *t = tensor_init(DATA_TYPE_INT64, ndims, dims);
+	if (t == NULL) {
+		return NULL;
+	}
+	int64_t *data_ptr = tensor_i64(t);
+	for (size_t i = 0; i < t->n_elements; i++)
+		data_ptr[i] = value;
+	return t;
+}
 
-struct tensor *tensor_init_one(const size_t ndims, const size_t *dims) { return tensor_init_fill(ndims, dims, 1.0f); }
+enum tensor_status tensor_fill_zero_in_place(struct tensor *t) {
+	CHECK_OR_RETURN_STATUS(t != NULL, TENSOR_ERR_ARGUMENT, "tensor is set to NULL");
+	for (size_t j = t->ndims; j-- > 0;) {
+		CHECK_OR_RETURN_STATUS(t->strides[j] != 0, TENSOR_ERR_LAYOUT, "input tensor is an expanded view, cannot write to an expanded tensor");
+	}
 
-struct tensor *tensor_init_eye(const size_t ndims, const size_t *dims) {
+	const unsigned char zero[sizeof(int64_t)] = {0};
+	fill_with_bytes(t, zero, tensor_data_type_size(t->dtype));
+	return TENSOR_OK;
+}
+
+enum tensor_status tensor_fill_one_in_place(struct tensor *t) {
+	CHECK_OR_RETURN_STATUS(t != NULL, TENSOR_ERR_ARGUMENT, "tensor is set to NULL");
+	for (size_t j = t->ndims; j-- > 0;) {
+		CHECK_OR_RETURN_STATUS(t->strides[j] != 0, TENSOR_ERR_LAYOUT, "input tensor is an expanded view, cannot write to an expanded tensor");
+	}
+
+	unsigned char one[sizeof(int64_t)];
+	write_one(t->dtype, one);
+	fill_with_bytes(t, one, tensor_data_type_size(t->dtype));
+	return TENSOR_OK;
+}
+
+struct tensor *tensor_init_zero(enum tensor_data_type dtype, const size_t ndims, const size_t *dims) {
+	CHECK_OR_RETURN_NULL(dtype == DATA_TYPE_FLOAT32 || dtype == DATA_TYPE_INT64, TENSOR_ERR_DTYPE, "unkown data type provided %d", (int)dtype);
+	switch (dtype) {
+	case DATA_TYPE_FLOAT32:
+		return tensor_init_fill_f32(ndims, dims, 0.0f);
+	case DATA_TYPE_INT64:
+		return tensor_init_fill_i64(ndims, dims, 0);
+	}
+	return NULL;
+}
+
+struct tensor *tensor_init_one(enum tensor_data_type dtype, const size_t ndims, const size_t *dims) {
+	CHECK_OR_RETURN_NULL(dtype == DATA_TYPE_FLOAT32 || dtype == DATA_TYPE_INT64, TENSOR_ERR_DTYPE, "unkown data type provided %d", (int)dtype);
+	switch (dtype) {
+	case DATA_TYPE_FLOAT32:
+		return tensor_init_fill_f32(ndims, dims, 1.0f);
+	case DATA_TYPE_INT64:
+		return tensor_init_fill_i64(ndims, dims, 1);
+	}
+	return NULL;
+}
+
+struct tensor *tensor_init_eye(enum tensor_data_type dtype, const size_t ndims, const size_t *dims) {
+	CHECK_OR_RETURN_NULL(dtype == DATA_TYPE_FLOAT32 || dtype == DATA_TYPE_INT64, TENSOR_ERR_DTYPE, "unkown data type provided %d", (int)dtype);
 	CHECK_OR_RETURN_NULL(dims != NULL, TENSOR_ERR_ARGUMENT, "dimension array set to NULL");
 	CHECK_OR_RETURN_NULL(ndims == 2, TENSOR_ERR_ARGUMENT, "only 2 dimensional tensors are permitted for allocation using eye, given %zu", ndims);
 	CHECK_OR_RETURN_NULL(dims[ndims - 1] == dims[ndims - 2], TENSOR_ERR_SHAPE, "last two dimensions of the tensors must be equal for eye, got %zu as last dimension and %zu as second to last dimension", dims[ndims - 1], dims[ndims - 2]);
-	struct tensor *t = tensor_init_zero(ndims, dims);
-	if (!t) {
+	struct tensor *t = tensor_init_zero(dtype, ndims, dims);
+	if (t == NULL) {
 		return NULL;
 	}
-	size_t col_stride = t->strides[ndims - 1];
-	size_t row_stride = t->strides[ndims - 2];
-	for (size_t i = 0; i < t->dims[ndims - 1]; i++) {
-		*(t->data_ptr + (row_stride * i) + (col_stride * i)) = 1.0f;
+	unsigned char one[sizeof(int64_t)]; // to write a single value of the data type
+	const size_t element_size = tensor_data_type_size(dtype);
+	write_one(dtype, one); // puts 1.0f or 1 into `one`
+
+	const size_t diagonal_stride = t->strides[0] + t->strides[1];
+	for (size_t i = 0; i < t->dims[0]; i++) {
+		memcpy((char *)t->data_ptr + i * diagonal_stride * element_size, one, element_size);
 	}
 	return t;
 }
 
-struct tensor *tensor_init_rand_uniform(struct rand_state *rs, size_t ndims, const size_t *dims, float range_start, float range_end) {
+struct tensor *tensor_init_rand_uniform_f32(struct rand_state *rs, size_t ndims, const size_t *dims, float range_start, float range_end) {
 	CHECK_OR_RETURN_NULL(rs != NULL, TENSOR_ERR_ARGUMENT, "requires a random number generator");
 	CHECK_OR_RETURN_NULL(range_start != range_end, TENSOR_ERR_ARGUMENT, "range start and range end set to the same number");
 	CHECK_OR_RETURN_NULL(range_start < range_end, TENSOR_ERR_ARGUMENT, "range start must be less than range end");
-	struct tensor *t = tensor_init(ndims, dims);
-	if (!t)
+	struct tensor *t = tensor_init(DATA_TYPE_FLOAT32, ndims, dims);
+	if (t == NULL) {
 		return NULL;
-	rng_linear_block_fill_uniform_f32(rs, t->data_ptr, t->n_elements, range_start, range_end);
+	}
+	float *data_ptr = tensor_f32(t);
+	rng_linear_block_fill_uniform_f32(rs, data_ptr, t->n_elements, range_start, range_end);
 	return t;
 }
 
-struct tensor *tensor_init_rand_normal(struct rand_state *rs, size_t ndims, const size_t *dims, float mean, float stddev) {
+struct tensor *tensor_init_rand_normal_f32(struct rand_state *rs, size_t ndims, const size_t *dims, float mean, float stddev) {
 	CHECK_OR_RETURN_NULL(rs != NULL, TENSOR_ERR_ARGUMENT, "requires a random number generator");
 	CHECK_OR_RETURN_NULL(stddev > 0, TENSOR_ERR_ARGUMENT, "standard deviation should be great than zero");
-	struct tensor *t = tensor_init(ndims, dims);
+	struct tensor *t = tensor_init(DATA_TYPE_FLOAT32, ndims, dims);
 	if (!t)
 		return NULL;
-	rng_linear_block_fill_normal_f32(rs, t->data_ptr, t->n_elements, mean, stddev);
+	float *data_ptr = tensor_f32(t);
+	rng_linear_block_fill_normal_f32(rs, data_ptr, t->n_elements, mean, stddev);
 	return t;
 }
 
-struct tensor *tensor_init_rand_kaiming_uniform(struct rand_state *rs, size_t ndims, const size_t *dims) {
+struct tensor *tensor_init_rand_kaiming_uniform_f32(struct rand_state *rs, size_t ndims, const size_t *dims) {
 	size_t fan_in, fan_out;
 	if (calculate_fans(ndims, dims, &fan_in, &fan_out) != TENSOR_OK) {
 		return NULL;
 	}
 	float limit = (float)sqrt(6.0 / (double)fan_in);
-	return tensor_init_rand_uniform(rs, ndims, dims, -limit, limit);
+	return tensor_init_rand_uniform_f32(rs, ndims, dims, -limit, limit);
 }
 
-struct tensor *tensor_init_rand_kaiming_normal(struct rand_state *rs, size_t ndims, const size_t *dims) {
+struct tensor *tensor_init_rand_kaiming_normal_f32(struct rand_state *rs, size_t ndims, const size_t *dims) {
 	size_t fan_in, fan_out;
 	if (calculate_fans(ndims, dims, &fan_in, &fan_out) != TENSOR_OK) {
 		return NULL;
 	}
 	float stddev = (float)sqrt(2.0 / (double)fan_in);
-	return tensor_init_rand_normal(rs, ndims, dims, 0.0f, stddev);
+	return tensor_init_rand_normal_f32(rs, ndims, dims, 0.0f, stddev);
 }
 
-struct tensor *tensor_init_rand_glorot_uniform(struct rand_state *rs, size_t ndims, const size_t *dims) {
+struct tensor *tensor_init_rand_glorot_uniform_f32(struct rand_state *rs, size_t ndims, const size_t *dims) {
 	size_t fan_in, fan_out;
 	if (calculate_fans(ndims, dims, &fan_in, &fan_out) != TENSOR_OK) {
 		return NULL;
 	}
 	double fan_sum = (double)fan_in + (double)fan_out;
 	float limit = (float)sqrt(6.0 / fan_sum);
-	return tensor_init_rand_uniform(rs, ndims, dims, -limit, limit);
+	return tensor_init_rand_uniform_f32(rs, ndims, dims, -limit, limit);
 }
 
-struct tensor *tensor_init_rand_glorot_normal(struct rand_state *rs, size_t ndims, const size_t *dims) {
+struct tensor *tensor_init_rand_glorot_normal_f32(struct rand_state *rs, size_t ndims, const size_t *dims) {
 	size_t fan_in, fan_out;
 	if (calculate_fans(ndims, dims, &fan_in, &fan_out) != TENSOR_OK) {
 		return NULL;
 	}
 	double fan_sum = (double)fan_in + (double)fan_out;
 	float stddev = (float)sqrt(2.0 / fan_sum);
-	return tensor_init_rand_normal(rs, ndims, dims, 0.0f, stddev);
+	return tensor_init_rand_normal_f32(rs, ndims, dims, 0.0f, stddev);
 }
 
-enum tensor_status tensor_fill_in_place(struct tensor *t, float value) {
+enum tensor_status tensor_fill_in_place_f32(struct tensor *t, float value) {
 	CHECK_OR_RETURN_STATUS(t != NULL, TENSOR_ERR_ARGUMENT, "input tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(t->dtype == DATA_TYPE_FLOAT32, TENSOR_ERR_DTYPE, "tensor dtype mismatch cannot perform the operation, required, %d dtype got, %d", DATA_TYPE_FLOAT32, (int)t->dtype);
 	for (size_t j = t->ndims; j-- > 0;) {
 		CHECK_OR_RETURN_STATUS(t->strides[j] != 0, TENSOR_ERR_LAYOUT, "input tensor is an expanded view, cannot write to an expanded tensor");
 	}
 	size_t idx[MAX_DIMS] = {0};
+	float *data_ptr = tensor_f32(t);
 	for (size_t i = 0; i < t->n_elements; i++) {
 		size_t tmp = 0;
 		for (size_t j = t->ndims; j-- > 0;) {
 			tmp += t->strides[j] * idx[j];
 		}
-		*(t->data_ptr + tmp) = value;
+		data_ptr[tmp] = value;
+		idx[t->ndims - 1]++;
+		for (size_t j = t->ndims; j-- > 1;) {
+			if (t->dims[j] == idx[j]) {
+				idx[j] = 0;
+				idx[j - 1]++;
+			} else {
+				break;
+			}
+		}
+	}
+	return TENSOR_OK;
+}
+
+enum tensor_status tensor_fill_in_place_i64(struct tensor *t, int64_t value) {
+	CHECK_OR_RETURN_STATUS(t != NULL, TENSOR_ERR_ARGUMENT, "input tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(t->dtype == DATA_TYPE_INT64, TENSOR_ERR_DTYPE, "tensor dtype mismatch cannot perform the operation, required, %d dtype got, %d", (int)DATA_TYPE_INT64, (int)t->dtype);
+	for (size_t j = t->ndims; j-- > 0;) {
+		CHECK_OR_RETURN_STATUS(t->strides[j] != 0, TENSOR_ERR_LAYOUT, "input tensor is an expanded view, cannot write to an expanded tensor");
+	}
+	size_t idx[MAX_DIMS] = {0};
+	int64_t *data_ptr = tensor_i64(t);
+	for (size_t i = 0; i < t->n_elements; i++) {
+		size_t tmp = 0;
+		for (size_t j = t->ndims; j-- > 0;) {
+			tmp += t->strides[j] * idx[j];
+		}
+		data_ptr[tmp] = value;
 		idx[t->ndims - 1]++;
 		for (size_t j = t->ndims; j-- > 1;) {
 			if (t->dims[j] == idx[j]) {
@@ -237,31 +480,60 @@ enum tensor_status tensor_fill_in_place(struct tensor *t, float value) {
 
 struct tensor *tensor_clone(const struct tensor *src) {
 	CHECK_OR_RETURN_NULL(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor required");
-	struct tensor *t = tensor_init(src->ndims, src->dims);
-	if (!t) {
+	struct tensor *t = tensor_init(src->dtype, src->ndims, src->dims);
+	if (t == NULL) {
 		return NULL;
 	}
 	size_t src_idx = 0;
 	size_t counter[MAX_DIMS] = {0};
 
-	for (size_t i = 0; i < src->n_elements; i++) {
-		t->data_ptr[i] = src->data_ptr[src_idx];
+	switch (src->dtype) {
+	case DATA_TYPE_FLOAT32: {
+		float *t_data_ptr = tensor_f32(t);
+		float *src_data_ptr = tensor_f32(src);
+		for (size_t i = 0; i < src->n_elements; i++) {
+			t_data_ptr[i] = src_data_ptr[src_idx];
 
-		counter[src->ndims - 1]++;
-		for (size_t j = src->ndims - 1; j > 0; j--) {
-			if (counter[j] == src->dims[j]) {
-				counter[j] = 0;
-				counter[j - 1]++;
-			} else {
-				break;
+			counter[src->ndims - 1]++;
+			for (size_t j = src->ndims - 1; j > 0; j--) {
+				if (counter[j] == src->dims[j]) {
+					counter[j] = 0;
+					counter[j - 1]++;
+				} else {
+					break;
+				}
 			}
-		}
 
-		size_t src_offset = 0;
-		for (size_t j = src->ndims; j > 0; j--) {
-			src_offset += src->strides[j - 1] * counter[j - 1];
+			size_t src_offset = 0;
+			for (size_t j = src->ndims; j > 0; j--) {
+				src_offset += src->strides[j - 1] * counter[j - 1];
+			}
+			src_idx = src_offset;
 		}
-		src_idx = src_offset;
+	}; break;
+	case DATA_TYPE_INT64: {
+		int64_t *t_data_ptr = tensor_i64(t);
+		int64_t *src_data_ptr = tensor_i64(src);
+		for (size_t i = 0; i < src->n_elements; i++) {
+			t_data_ptr[i] = src_data_ptr[src_idx];
+
+			counter[src->ndims - 1]++;
+			for (size_t j = src->ndims - 1; j > 0; j--) {
+				if (counter[j] == src->dims[j]) {
+					counter[j] = 0;
+					counter[j - 1]++;
+				} else {
+					break;
+				}
+			}
+
+			size_t src_offset = 0;
+			for (size_t j = src->ndims; j > 0; j--) {
+				src_offset += src->strides[j - 1] * counter[j - 1];
+			}
+			src_idx = src_offset;
+		}
+	}; break;
 	}
 	return t;
 }
@@ -279,6 +551,7 @@ struct tensor *tensor_copy(const struct tensor *src) {
 enum tensor_status tensor_copy_to(const struct tensor *src, struct tensor *dst) {
 	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor required");
 	CHECK_OR_RETURN_STATUS(dst != NULL, TENSOR_ERR_ARGUMENT, "destination tensor required");
+	CHECK_OR_RETURN_STATUS(dst->dtype == src->dtype, TENSOR_ERR_DTYPE, "source tensor and the destination tensor have different datatypes, operation cannot be performed");
 	CHECK_OR_RETURN_STATUS(src->ndims == dst->ndims, TENSOR_ERR_SHAPE, "source and destination have different number of dimensions, source: %zu, destination: %zu", src->ndims, dst->ndims);
 	for (size_t i = src->ndims; i-- > 0;) {
 		CHECK_OR_RETURN_STATUS(src->dims[i] == dst->dims[i], TENSOR_ERR_SHAPE, "source and destination have different values for %zu dimension, source dim: %zu, destination dim: %zu", i + 1, src->dims[i], dst->dims[i]);
@@ -290,48 +563,82 @@ enum tensor_status tensor_copy_to(const struct tensor *src, struct tensor *dst) 
 	size_t src_offset = 0;
 	size_t dst_offset = 0;
 
-	for (size_t i = 0; i < src->n_elements; i++) {
-		dst->data_ptr[dst_offset] = src->data_ptr[src_offset];
+	switch (src->dtype) {
+	case DATA_TYPE_FLOAT32: {
+		float *src_data_ptr = tensor_f32(src);
+		float *dst_data_ptr = tensor_f32(dst);
+		for (size_t i = 0; i < src->n_elements; i++) {
+			dst_data_ptr[dst_offset] = src_data_ptr[src_offset];
 
-		counter[src->ndims - 1]++;
-		for (size_t j = src->ndims - 1; j > 0; j--) {
-			if (counter[j] == src->dims[j]) {
-				counter[j] = 0;
-				counter[j - 1]++;
-			} else {
-				break;
+			counter[src->ndims - 1]++;
+			for (size_t j = src->ndims - 1; j > 0; j--) {
+				if (counter[j] == src->dims[j]) {
+					counter[j] = 0;
+					counter[j - 1]++;
+				} else {
+					break;
+				}
+			}
+
+			src_offset = 0;
+			dst_offset = 0;
+			for (size_t j = src->ndims; j > 0; j--) {
+				src_offset += src->strides[j - 1] * counter[j - 1];
+				dst_offset += dst->strides[j - 1] * counter[j - 1];
 			}
 		}
+	}; break;
+	case DATA_TYPE_INT64: {
+		int64_t *src_data_ptr = tensor_i64(src);
+		int64_t *dst_data_ptr = tensor_i64(dst);
+		for (size_t i = 0; i < src->n_elements; i++) {
+			dst_data_ptr[dst_offset] = src_data_ptr[src_offset];
 
-		src_offset = 0;
-		dst_offset = 0;
-		for (size_t j = src->ndims; j > 0; j--) {
-			src_offset += src->strides[j - 1] * counter[j - 1];
-			dst_offset += dst->strides[j - 1] * counter[j - 1];
+			counter[src->ndims - 1]++;
+			for (size_t j = src->ndims - 1; j > 0; j--) {
+				if (counter[j] == src->dims[j]) {
+					counter[j] = 0;
+					counter[j - 1]++;
+				} else {
+					break;
+				}
+			}
+
+			src_offset = 0;
+			dst_offset = 0;
+			for (size_t j = src->ndims; j > 0; j--) {
+				src_offset += src->strides[j - 1] * counter[j - 1];
+				dst_offset += dst->strides[j - 1] * counter[j - 1];
+			}
 		}
+	}; break;
 	}
 	return TENSOR_OK;
 }
 
-struct tensor *tensor_wrap(float *block, size_t n_elements, size_t size, size_t ndims, const size_t *dims, const size_t *strides) {
+struct tensor *tensor_wrap(enum tensor_data_type dtype, void *block, size_t size_in_bytes, size_t ndims, const size_t *dims, const size_t *strides) {
+	CHECK_OR_RETURN_NULL(dtype == DATA_TYPE_FLOAT32 || dtype == DATA_TYPE_INT64, TENSOR_ERR_ARGUMENT, "unkown data type provided %d", (int)dtype);
 	size_t total_elements = 0;
 	if (calculate_total_elements(ndims, dims, &total_elements) != TENSOR_OK) {
 		return NULL;
 	}
 
-	if (strides == NULL) {
-		CHECK_OR_RETURN_NULL(total_elements <= n_elements, TENSOR_ERR_LAYOUT, "wrapped buffer has %zu elements, but shape requires %zu", n_elements, total_elements);
-	} else {
+	size_t dtype_element_size = tensor_data_type_size(dtype);
+	CHECK_OR_RETURN_NULL(total_elements <= SIZE_MAX / dtype_element_size, TENSOR_ERR_ARGUMENT, "total number of element count exceed the overflow threshold of permitted number of total elements with the data type provided");
+
+	CHECK_OR_RETURN_NULL(dtype_element_size * total_elements <= size_in_bytes, TENSOR_ERR_ARGUMENT, "total size required to allocate the tensor must be greater than the size of the block being wrapped, block size %zu, total size requirement for the tensor %zu", size_in_bytes, total_elements * dtype_element_size);
+
+	if (strides != NULL) {
 		size_t max_offset = 0;
 		for (size_t i = 0; i < ndims; i++) {
 			size_t span = dims[i] - 1;
 			CHECK_OR_RETURN_NULL(span == 0 || strides[i] <= (SIZE_MAX - max_offset) / span, TENSOR_ERR_OVERFLOW, "stride offset overflows size_t");
 			max_offset += span * strides[i];
 		}
-		CHECK_OR_RETURN_NULL(max_offset < n_elements, TENSOR_ERR_LAYOUT, "strided view exceeds wrapped buffer bounds (%zu >= %zu)", max_offset, n_elements);
+		CHECK_OR_RETURN_NULL(max_offset < (size_in_bytes / dtype_element_size), TENSOR_ERR_LAYOUT, "strided view exceeds wrapped buffer bounds (%zu >= %zu)", max_offset, total_elements);
 	}
 
-	struct storage *s = storage_wrap(block, n_elements, size);
+	struct storage *s = storage_wrap(block, size_in_bytes);
 	if (s == NULL) {
 		return NULL;
 	}
@@ -346,6 +653,7 @@ struct tensor *tensor_wrap(float *block, size_t n_elements, size_t size, size_t 
 	t->ndims = ndims;
 	t->data_ptr = s->block_ptr;
 	t->n_elements = total_elements;
+	t->dtype = dtype;
 	memcpy(t->dims, dims, sizeof(size_t) * ndims);
 	if (!strides) {
 		calculate_strides(ndims, dims, t->strides);
@@ -432,25 +740,66 @@ static enum tensor_status calculate_fans(const size_t ndims, const size_t *dims,
 	return TENSOR_OK;
 }
 
+#define COUNT_EQUAL_LOOP(TYPE)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *a_data_ = (const TYPE *)a->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *b_data_ = (const TYPE *)b->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		size_t count_ = 0;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         \
+		size_t idx_[MAX_DIMS] = {0};                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+		do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+			if (a_data_[index_to_offset(a->ndims, a->strides, idx_)] == b_data_[index_to_offset(b->ndims, b->strides, idx_)]) {                                                                                                                                                                                                                                                                                                                                                                                    \
+				count_++;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          \
+			}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      \
+		} while (index_advance(a->ndims, a->dims, idx_));                                                                                                                                                                                                                                                                                                                                                                                                                                                          \
+		*count_out = count_;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+	} while (0)
+
+// counts how many positions in two same-shaped, same-typed tensors hold the same value
+enum tensor_status tensor_count_equal(const struct tensor *a, const struct tensor *b, size_t *count_out) {
+	CHECK_OR_RETURN_STATUS(a != NULL, TENSOR_ERR_ARGUMENT, "tensor 'a' set to NULL");
+	CHECK_OR_RETURN_STATUS(b != NULL, TENSOR_ERR_ARGUMENT, "tensor 'b' set to NULL");
+	CHECK_OR_RETURN_STATUS(count_out != NULL, TENSOR_ERR_ARGUMENT, "count output set to NULL");
+	CHECK_OR_RETURN_STATUS(a->dtype == b->dtype, TENSOR_ERR_DTYPE, "tensors must have the same type, got %d and %d", (int)a->dtype, (int)b->dtype);
+	CHECK_OR_RETURN_STATUS(a->ndims == b->ndims, TENSOR_ERR_SHAPE, "tensors have %zu and %zu dims", a->ndims, b->ndims);
+	for (size_t i = 0; i < a->ndims; i++) {
+		CHECK_OR_RETURN_STATUS(a->dims[i] == b->dims[i], TENSOR_ERR_SHAPE, "tensors differ at dimension %zu: %zu vs %zu", i, a->dims[i], b->dims[i]);
+	}
+
+	switch (a->dtype) {
+	case DATA_TYPE_FLOAT32:
+		COUNT_EQUAL_LOOP(float);
+		break;
+	case DATA_TYPE_INT64:
+		COUNT_EQUAL_LOOP(int64_t);
+		break;
+	default:
+		SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_DTYPE, "count_equal does not support data type %d", (int)a->dtype);
+	}
+	return TENSOR_OK;
+}
+
+#undef COUNT_EQUAL_LOOP
+
 /* ------------------------------------------------------------------------------------------------------------------------ */
 
-enum tensor_status tensor_add(const struct tensor *a, const struct tensor *b, struct tensor *out) { return tensor_binary_op(a, b, out, op_add); }
+enum tensor_status tensor_add(const struct tensor *a, const struct tensor *b, struct tensor *out) { return tensor_binary_op(a, b, out, TENSOR_BINARY_OP_ADD); }
 
-enum tensor_status tensor_sub(const struct tensor *a, const struct tensor *b, struct tensor *out) { return tensor_binary_op(a, b, out, op_sub); }
+enum tensor_status tensor_sub(const struct tensor *a, const struct tensor *b, struct tensor *out) { return tensor_binary_op(a, b, out, TENSOR_BINARY_OP_SUB); }
 
-enum tensor_status tensor_mul(const struct tensor *a, const struct tensor *b, struct tensor *out) { return tensor_binary_op(a, b, out, op_mul); }
+enum tensor_status tensor_mul(const struct tensor *a, const struct tensor *b, struct tensor *out) { return tensor_binary_op(a, b, out, TENSOR_BINARY_OP_MUL); }
 
-enum tensor_status tensor_div(const struct tensor *a, const struct tensor *b, struct tensor *out) { return tensor_binary_op(a, b, out, op_div); }
+enum tensor_status tensor_div(const struct tensor *a, const struct tensor *b, struct tensor *out) { return tensor_binary_op(a, b, out, TENSOR_BINARY_OP_DIV); }
 
-enum tensor_status tensor_maximum(const struct tensor *a, const struct tensor *b, struct tensor *out) { return tensor_binary_op(a, b, out, op_maximum); }
+enum tensor_status tensor_maximum(const struct tensor *a, const struct tensor *b, struct tensor *out) { return tensor_binary_op(a, b, out, TENSOR_BINARY_OP_MAXIMUM); }
 
-enum tensor_status tensor_minimum(const struct tensor *a, const struct tensor *b, struct tensor *out) { return tensor_binary_op(a, b, out, op_minimum); }
+enum tensor_status tensor_minimum(const struct tensor *a, const struct tensor *b, struct tensor *out) { return tensor_binary_op(a, b, out, TENSOR_BINARY_OP_MINIMUM); }
 
-enum tensor_status tensor_binary_op(const struct tensor *a, const struct tensor *b, struct tensor *out, tensor_binary_op_fn fn) {
+enum tensor_status tensor_binary_op(const struct tensor *a, const struct tensor *b, struct tensor *out, enum tensor_binary_op_type op) {
 	CHECK_OR_RETURN_STATUS(a != NULL, TENSOR_ERR_ARGUMENT, "input tensor 'a' cannot be NULL");
 	CHECK_OR_RETURN_STATUS(b != NULL, TENSOR_ERR_ARGUMENT, "input tensor 'b' cannot be NULL");
 	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "output tensor 'out' cannot be NULL");
-	CHECK_OR_RETURN_STATUS(fn != NULL, TENSOR_ERR_ARGUMENT, "binary operation function 'fn' cannot be NULL");
+	CHECK_OR_RETURN_STATUS(a->dtype == b->dtype && a->dtype == out->dtype, TENSOR_ERR_DTYPE, "at least two of the three tensors have different types, 'a' %d, 'b' %d, 'out' %d", (int)a->dtype, (int)b->dtype, (int)out->dtype);
+	CHECK_OR_RETURN_STATUS(op != TENSOR_BINARY_OP_DIV || tensor_data_type_is_floating(a->dtype), TENSOR_ERR_DTYPE, "division  operation is not permitted on non-floating point values");
 
 	bool fast_path_check = a->ndims == b->ndims && a->ndims == out->ndims && a->flags & FLAG_TENSOR_CONTIGUOUS && b->flags & FLAG_TENSOR_CONTIGUOUS && out->flags & FLAG_TENSOR_CONTIGUOUS;
 
@@ -459,9 +808,7 @@ enum tensor_status tensor_binary_op(const struct tensor *a, const struct tensor 
 	}
 
 	if (fast_path_check) {
-		for (size_t i = 0; i < a->n_elements; i++) {
-			out->data_ptr[i] = fn(a->data_ptr[i], b->data_ptr[i]);
-		}
+		DISPATCH_BINARY_OP_FOR_DTYPES(a->dtype, BINARY_OP_CONTIGUOUS_LOOP);
 	} else {
 		size_t broadcast_dims[MAX_DIMS] = {0};
 		size_t broadcast_ndims = 0;
@@ -479,94 +826,42 @@ enum tensor_status tensor_binary_op(const struct tensor *a, const struct tensor 
 			CHECK_OR_RETURN_STATUS(out->dims[i] == broadcast_dims[i], TENSOR_ERR_SHAPE, "operation cannot be performed, output tensor dimensions (%zu) at %zu place don't match the result dimensions (%zu) at %zu place", out->dims[i], i, broadcast_dims[i], i);
 		}
 
-		size_t idx[MAX_DIMS] = {0};
-		size_t a_expanded_strides[MAX_DIMS] = {0};
-		size_t b_expanded_strides[MAX_DIMS] = {0};
-		size_t total_elements = 0;
-		compute_expanded_tensor_strides(a, broadcast_ndims, broadcast_dims, a_expanded_strides);
-		compute_expanded_tensor_strides(b, broadcast_ndims, broadcast_dims, b_expanded_strides);
-		enum tensor_status s = calculate_total_elements(broadcast_ndims, broadcast_dims, &total_elements);
-		if (s != TENSOR_OK) {
-			return s;
-		}
-
-		for (size_t i = 0; i < total_elements; i++) {
-			size_t pos_a = 0;
-			size_t pos_b = 0;
-			size_t pos_out = 0;
-			for (size_t j = broadcast_ndims; j-- > 0;) {
-				pos_a += a_expanded_strides[j] * idx[j];
-				pos_b += b_expanded_strides[j] * idx[j];
-				pos_out += out->strides[j] * idx[j];
-			}
-
-			out->data_ptr[pos_out] = fn(a->data_ptr[pos_a], b->data_ptr[pos_b]);
-
-			idx[broadcast_ndims - 1]++;
-
-			for (size_t j = broadcast_ndims; j-- > 1;) {
-				if (idx[j] == out->dims[j]) {
-					idx[j] = 0;
-					idx[j - 1]++;
-				}
-			}
-		}
+		size_t a_op_strides[MAX_DIMS] = {0};
+		size_t b_op_strides[MAX_DIMS] = {0};
+		compute_expanded_tensor_strides(a, broadcast_ndims, broadcast_dims, a_op_strides);
+		compute_expanded_tensor_strides(b, broadcast_ndims, broadcast_dims, b_op_strides);
+		DISPATCH_BINARY_OP_FOR_DTYPES(a->dtype, BINARY_OP_STRIDED_LOOP);
 	}
 	return TENSOR_OK;
 }
 
-enum tensor_status tensor_unary_op(const struct tensor *a, struct tensor *out, tensor_unary_op_fn fn) {
-	CHECK_OR_RETURN_STATUS(a != NULL, TENSOR_ERR_ARGUMENT, "input tensor 'source' set to NULL");
+enum tensor_status tensor_unary_op(const struct tensor *src, struct tensor *out, enum tensor_unary_op_type op) {
+	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "input tensor 'source' set to NULL");
 	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "output tensor 'out' set to NULL");
-	CHECK_OR_RETURN_STATUS(out->ndims == a->ndims, TENSOR_ERR_SHAPE, "source tensor and output tensor have different dimensions, source %zu and destination %zu", a->ndims, out->ndims);
-	CHECK_OR_RETURN_STATUS(fn != NULL, TENSOR_ERR_ARGUMENT, "tensor unary operation function is set to NULL");
+	CHECK_OR_RETURN_STATUS(src->dtype == out->dtype, TENSOR_ERR_DTYPE, "source tensor and output tensor have different data types, source: %d, out: %d", (int)src->dtype, (int)out->dtype);
+	CHECK_OR_RETURN_STATUS(out->ndims == src->ndims, TENSOR_ERR_SHAPE, "source tensor and output tensor have different dimensions, source %zu and destination %zu", src->ndims, out->ndims);
+	CHECK_OR_RETURN_STATUS(tensor_data_type_is_floating(src->dtype), TENSOR_ERR_DTYPE, "unary operations need a floating type, got %d", (int)src->dtype);
 
-	for (size_t i = a->ndims; i-- > 0;) {
-		CHECK_OR_RETURN_STATUS(out->dims[i] == a->dims[i], TENSOR_ERR_SHAPE, "source tensor and output tensor have different dimensions for %zu dimension, source: %zu and destination: %zu", i, a->dims[i], out->dims[i]);
+	for (size_t i = src->ndims; i-- > 0;) {
+		CHECK_OR_RETURN_STATUS(out->dims[i] == src->dims[i], TENSOR_ERR_SHAPE, "source tensor and output tensor have different dimensions for %zu dimension, source: %zu and destination: %zu", i, src->dims[i], out->dims[i]);
 		CHECK_OR_RETURN_STATUS(out->strides[i] != 0, TENSOR_ERR_LAYOUT, "output tensor is an expanded view, cannot write to an expanded view");
 	}
 
-	size_t index[MAX_DIMS] = {0};
+	bool src_and_out_both_contiguous = out->flags & FLAG_TENSOR_CONTIGUOUS && src->flags & FLAG_TENSOR_CONTIGUOUS;
 
-	for (size_t i = 0; i < a->n_elements; i++) {
-		size_t pos_a = 0;
-		size_t pos_out = 0;
-		for (size_t j = a->ndims; j-- > 0;) {
-			pos_a += a->strides[j] * index[j];
-			pos_out += out->strides[j] * index[j];
-		}
-
-		out->data_ptr[pos_out] = fn(a->data_ptr[pos_a]);
-
-		index[a->ndims - 1]++;
-
-		for (size_t j = a->ndims; j-- > 1;) {
-			if (index[j] == a->dims[j]) {
-				index[j] = 0;
-				index[j - 1]++;
-			}
-		}
+	if (src_and_out_both_contiguous) {
+		DISPATCH_UNARY_OP_FOR_FLOAT_DTYPES(src->dtype, UNARY_CONTIGUOUS_LOOP);
+	} else {
+		DISPATCH_UNARY_OP_FOR_FLOAT_DTYPES(src->dtype, UNARY_STRIDED_LOOP);
 	}
 	return TENSOR_OK;
 }
 
-enum tensor_status tensor_add_scalar(const struct tensor *src, float scalar, struct tensor *out) { return tensor_scalar_op(src, out, scalar, op_add); }
-
-enum tensor_status tensor_sub_scalar(const struct tensor *src, float scalar, struct tensor *out) { return tensor_scalar_op(src, out, scalar, op_sub); }
-
-enum tensor_status tensor_div_scalar(const struct tensor *src, float scalar, struct tensor *out) { return tensor_scalar_op(src, out, scalar, op_div); }
-
-enum tensor_status tensor_mul_scalar(const struct tensor *src, float scalar, struct tensor *out) { return tensor_scalar_op(src, out, scalar, op_mul); }
-
-enum tensor_status tensor_maximum_scalar(const struct tensor *src, float scalar, struct tensor *out) { return tensor_scalar_op(src, out, scalar, op_maximum); }
-
-enum tensor_status tensor_minimum_scalar(const struct tensor *src, float scalar, struct tensor *out) { return tensor_scalar_op(src, out, scalar, op_minimum); }
-
-enum tensor_status tensor_scalar_op(const struct tensor *src, struct tensor *out, float scalar, tensor_scalar_op_fn fn) {
+enum tensor_status tensor_scalar_op_f32(const struct tensor *src, struct tensor *out, float scalar, enum tensor_binary_op_type op) {
 	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
 	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "output tensor is set to NULL");
+	CHECK_OR_RETURN_STATUS(src->dtype == out->dtype && src->dtype == DATA_TYPE_FLOAT32, TENSOR_ERR_DTYPE, "source tensor and output tensor have different data types, source: %d, out: %d, expected: %d", (int)src->dtype, (int)out->dtype, (int)DATA_TYPE_FLOAT32);
 	CHECK_OR_RETURN_STATUS(out->ndims == src->ndims, TENSOR_ERR_SHAPE, "source tensor and output tensor have different number of dimensions, source %zu destination %zu", src->ndims, out->ndims);
-	CHECK_OR_RETURN_STATUS(fn != NULL, TENSOR_ERR_ARGUMENT, "tensor unary operation function is set to NULL");
 
 	for (size_t i = src->ndims; i-- > 0;) {
 		CHECK_OR_RETURN_STATUS(src->dims[i] == out->dims[i], TENSOR_ERR_SHAPE, "source tensor and output tensor have different dimensions for %zu dimension, source: %zu and destination: %zu", i, src->dims[i], out->dims[i]);
@@ -575,26 +870,36 @@ enum tensor_status tensor_scalar_op(const struct tensor *src, struct tensor *out
 		CHECK_OR_RETURN_STATUS(out->strides[i] != 0, TENSOR_ERR_LAYOUT, "output tensor is an expanded view, cannot write to a view");
 	}
 
-	size_t index[MAX_DIMS] = {0};
+	bool src_and_out_both_contiguous = out->flags & FLAG_TENSOR_CONTIGUOUS && src->flags & FLAG_TENSOR_CONTIGUOUS;
 
-	for (size_t i = 0; i < src->n_elements; i++) {
-		size_t pos_src = 0;
-		size_t pos_out = 0;
-		for (size_t j = src->ndims; j-- > 0;) {
-			pos_src += src->strides[j] * index[j];
-			pos_out += out->strides[j] * index[j];
-		}
+	if (src_and_out_both_contiguous) {
+		DISPATCH_BINARY_OP_FOR_DTYPES(src->dtype, SCALAR_OP_CONTIGUOUS_LOOP);
+	} else {
+		DISPATCH_BINARY_OP_FOR_DTYPES(src->dtype, SCALAR_OP_STRIDED_LOOP);
+	}
+	return TENSOR_OK;
+}
 
-		out->data_ptr[pos_out] = fn(src->data_ptr[pos_src], scalar);
+enum tensor_status tensor_scalar_op_i64(const struct tensor *src, struct tensor *out, int64_t scalar, enum tensor_binary_op_type op) {
+	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "output tensor is set to NULL");
+	CHECK_OR_RETURN_STATUS(src->dtype == out->dtype && src->dtype == DATA_TYPE_INT64, TENSOR_ERR_DTYPE, "source tensor and output tensor have different data types, source: %d, out: %d, expected: %d", (int)src->dtype, (int)out->dtype, (int)DATA_TYPE_INT64);
+	CHECK_OR_RETURN_STATUS(out->ndims == src->ndims, TENSOR_ERR_SHAPE, "source tensor and output tensor have different number of dimensions, source %zu destination %zu", src->ndims, out->ndims);
+	CHECK_OR_RETURN_STATUS(op != TENSOR_BINARY_OP_DIV, TENSOR_ERR_DTYPE, "division operation is not permitted on integer values");
 
-		index[src->ndims - 1]++;
+	for (size_t i = src->ndims; i-- > 0;) {
+		CHECK_OR_RETURN_STATUS(src->dims[i] == out->dims[i], TENSOR_ERR_SHAPE, "source tensor and output tensor have different dimensions for %zu dimension, source: %zu and destination: %zu", i, src->dims[i], out->dims[i]);
+	}
+	for (size_t i = 0; i < out->ndims; i++) {
+		CHECK_OR_RETURN_STATUS(out->strides[i] != 0, TENSOR_ERR_LAYOUT, "output tensor is an expanded view, cannot write to a view");
+	}
 
-		for (size_t j = src->ndims; j-- > 1;) {
-			if (index[j] == src->dims[j]) {
-				index[j] = 0;
-				index[j - 1]++;
-			}
-		}
+	bool src_and_out_both_contiguous = out->flags & FLAG_TENSOR_CONTIGUOUS && src->flags & FLAG_TENSOR_CONTIGUOUS;
+
+	if (src_and_out_both_contiguous) {
+		DISPATCH_BINARY_OP_FOR_DTYPES(src->dtype, SCALAR_OP_CONTIGUOUS_LOOP);
+	} else {
+		DISPATCH_BINARY_OP_FOR_DTYPES(src->dtype, SCALAR_OP_STRIDED_LOOP);
 	}
 	return TENSOR_OK;
 }
@@ -617,6 +922,7 @@ struct tensor *tensor_expand(const struct tensor *src, size_t ndims, const size_
 	CHECK_OR_RETURN_NULL(t != NULL, TENSOR_ERR_ALLOC, "cannot allocate a new tensor");
 
 	t->data_ptr = src->data_ptr;
+	t->dtype = src->dtype;
 	t->flags = FLAG_TENSOR_VIEW | (src->flags & ~FLAG_TENSOR_CONTIGUOUS);
 	t->ndims = resulting_ndims;
 	memcpy(t->dims, dims, sizeof(size_t) * resulting_ndims);
@@ -627,7 +933,7 @@ struct tensor *tensor_expand(const struct tensor *src, size_t ndims, const size_
 		return NULL;
 	}
 	t->st = storage_retain(src->st);
-	if (!t->st) {
+	if (t->st == NULL) {
 		free(t);
 		SET_ERROR_AND_RETURN_VALUE(TENSOR_ERR_ALLOC, NULL, "cannot retain storage for operation");
 	}
@@ -718,36 +1024,6 @@ static enum tensor_status compute_broadcast_shape(const size_t a_ndims, const si
 
 /* ------------------------------------------------------------------------------------------------------------------------ */
 
-static float op_add(float a, float b) { return a + b; }
-
-static float op_sub(float a, float b) { return a - b; }
-
-static float op_mul(float a, float b) { return a * b; }
-
-static float op_div(float a, float b) { return a / b; }
-
-static float op_maximum(float a, float b) {
-	if (isnan(a) || isnan(b)) {
-		return NAN;
-	} else {
-		return a > b ? a : b;
-	}
-}
-
-static float op_minimum(float a, float b) {
-	if (isnan(a) || isnan(b)) {
-		return NAN;
-	} else {
-		return a < b ? a : b;
-	}
-}
-
-static float op_tanh(float x) { return tanhf(x); }
-
-static float op_power(float x, float y) { return powf(x, y); }
-
-/* ------------------------------------------------------------------------------------------------------------------------ */
-
 struct tensor *tensor_view(const struct tensor *src, size_t offset, const size_t ndims, const size_t *dims, const size_t *strides) {
 	CHECK_OR_RETURN_NULL(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
 	CHECK_OR_RETURN_NULL(ndims >= 2 && ndims <= MAX_DIMS, TENSOR_ERR_ARGUMENT, "number of dimensions should be greater than or equal to 2 and less than or equal to 8, given %zu", ndims);
@@ -757,15 +1033,21 @@ struct tensor *tensor_view(const struct tensor *src, size_t offset, const size_t
 		CHECK_OR_RETURN_NULL(dims[i] != 0, TENSOR_ERR_SHAPE, "dimension %zu set to zero", i);
 	}
 
-	// this fixes the potential overflow errors, while adding the nearest cell and the furthest point checks
-	INTERNAL_ASSERT(src->data_ptr >= src->st->block_ptr, "source tensor data_ptr precedes storage block");
-	size_t nearest_cell_idx = (size_t)(src->data_ptr - src->st->block_ptr); // in case src is a view itself
-	INTERNAL_ASSERT(nearest_cell_idx < src->st->n_elements, "source tensor data_ptr is out of storage bounds");
+	INTERNAL_ASSERT(src->st != NULL, "source tensor storage pointer is set to NULL");
+	const size_t element_size = tensor_data_type_size(src->dtype);
+	const size_t capacity = src->st->size_in_bytes / element_size;
 
-	CHECK_OR_RETURN_NULL(offset < src->st->n_elements - nearest_cell_idx, TENSOR_ERR_LAYOUT, "memory out of bounds reached, view cannot be created");
+	// this fixes the potential overflow errors, while adding the nearest cell and the furthest point checks
+	INTERNAL_ASSERT((const char *)src->data_ptr >= (const char *)src->st->block_ptr, "source tensor data_ptr precedes storage block");
+	const size_t byte_distance = (size_t)((const char *)src->data_ptr - (const char *)src->st->block_ptr);
+	INTERNAL_ASSERT(byte_distance % element_size == 0, "data_ptr is not aligned to whole elements");
+	const size_t nearest_cell_idx = byte_distance / element_size;
+	INTERNAL_ASSERT(nearest_cell_idx < capacity, "source tensor data_ptr is out of storage bounds");
+
+	CHECK_OR_RETURN_NULL(offset < capacity - nearest_cell_idx, TENSOR_ERR_LAYOUT, "memory out of bounds reached, view cannot be created");
 
 	size_t start_idx = nearest_cell_idx + offset;
-	size_t remaining = (src->st->n_elements - 1) - start_idx;
+	size_t remaining = (capacity - 1) - start_idx;
 	for (size_t i = ndims; i-- > 0;) {
 		size_t span = dims[i] - 1;
 		if (span == 0) {
@@ -787,8 +1069,9 @@ struct tensor *tensor_view(const struct tensor *src, size_t offset, const size_t
 	CHECK_OR_RETURN_NULL(t != NULL, TENSOR_ERR_ALLOC, "memory allocation error, a new tensor cannot be allocated");
 
 	t->n_elements = resulting_n_elements;
-	t->data_ptr = src->data_ptr + offset;
+	t->data_ptr = (char *)src->data_ptr + offset * element_size;
 	t->ndims = ndims;
+	t->dtype = src->dtype;
 	t->st = storage_retain(src->st);
 	memcpy(t->dims, dims, ndims * sizeof(size_t));
 	memcpy(t->strides, strides, ndims * sizeof(size_t));
@@ -911,6 +1194,17 @@ struct tensor *tensor_flatten(const struct tensor *src, size_t start_from_dim_id
 	return tensor_reshape(src, new_ndims, new_dims);
 }
 
+// op_strides is dst's strides with the axis set to 0
+#define SUM_ALONG_AXIS_ADD_LOOP(TYPE)                                                                                                                                                                                                                                                                                                                                                                                                                                                                              \
+	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *src_data_ = (const TYPE *)src->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+		TYPE *dst_data_ = (TYPE *)dst->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+		size_t idx_[MAX_DIMS] = {0};                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+		do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+			dst_data_[index_to_offset(dst->ndims, op_strides, idx_)] += src_data_[index_to_offset(src->ndims, src->strides, idx_)];                                                                                                                                                                                                                                                                                                                                                                                \
+		} while (index_advance(src->ndims, src->dims, idx_));                                                                                                                                                                                                                                                                                                                                                                                                                                                      \
+	} while (0)
+
 struct tensor *tensor_sum_along_axis(const struct tensor *src, size_t axis) {
 	CHECK_OR_RETURN_NULL(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
 	CHECK_OR_RETURN_NULL(axis < src->ndims, TENSOR_ERR_ARGUMENT, "axis cannot exceed the total number of dimensions in the source tensor");
@@ -920,33 +1214,13 @@ struct tensor *tensor_sum_along_axis(const struct tensor *src, size_t axis) {
 	memcpy(new_dims, src->dims, src->ndims * sizeof(size_t));
 	new_dims[axis] = 1;
 
-	struct tensor *t = tensor_init_zero(new_ndims, new_dims);
+	struct tensor *t = tensor_init_zero(src->dtype, new_ndims, new_dims);
 	if (t == NULL) {
 		return NULL;
 	}
-	size_t op_strides[MAX_DIMS] = {0};
-	memcpy(op_strides, t->strides, t->ndims * sizeof(size_t));
-	op_strides[axis] = 0;
-
-	size_t src_idx[MAX_DIMS] = {0};
-
-	for (size_t j = 0; j < src->n_elements; j++) {
-		size_t s_idx = 0;
-		size_t t_idx = 0;
-		for (size_t l = src->ndims; l-- > 0;) {
-			s_idx += src->strides[l] * src_idx[l];
-			t_idx += op_strides[l] * src_idx[l];
-		}
-		t->data_ptr[t_idx] += src->data_ptr[s_idx];
-		src_idx[src->ndims - 1]++;
-		for (size_t l = src->ndims; l-- > 1;) {
-			if (src_idx[l] == src->dims[l]) {
-				src_idx[l] = 0;
-				src_idx[l - 1]++;
-			} else {
-				break;
-			}
-		}
+	if (tensor_sum_along_axis_and_add_to(src, axis, t) != TENSOR_OK) {
+		tensor_free(t);
+		return NULL;
 	}
 	return t;
 }
@@ -956,6 +1230,7 @@ enum tensor_status tensor_sum_along_axis_and_add_to(const struct tensor *src, si
 	CHECK_OR_RETURN_STATUS(axis < src->ndims, TENSOR_ERR_ARGUMENT, "axis cannot exceed the total number of dimensions in the source tensor");
 	CHECK_OR_RETURN_STATUS(dst != NULL, TENSOR_ERR_ARGUMENT, "output tensor set to NULL");
 	CHECK_OR_RETURN_STATUS(src->ndims == dst->ndims, TENSOR_ERR_SHAPE, "source tensor and destination tensor have a different dimensions count");
+	CHECK_OR_RETURN_STATUS(dst->dtype == src->dtype, TENSOR_ERR_DTYPE, "source tensor and the destination tensor have different datatypes, operation cannot be performed");
 
 	for (size_t i = 0; i < src->ndims; i++) {
 		if (i == axis) {
@@ -971,30 +1246,13 @@ enum tensor_status tensor_sum_along_axis_and_add_to(const struct tensor *src, si
 
 	size_t op_strides[MAX_DIMS] = {0};
 	memcpy(op_strides, dst->strides, dst->ndims * sizeof(size_t));
-	op_strides[axis] = 0;
+	op_strides[axis] = 0; // keep this, macro sum along axis add loop needs it
 
-	size_t src_idx[MAX_DIMS] = {0};
+	DISPATCH_FN_BODY_FOR_DTYPES(src->dtype, SUM_ALONG_AXIS_ADD_LOOP);
 
-	for (size_t j = 0; j < src->n_elements; j++) {
-		size_t s_idx = 0;
-		size_t dst_idx = 0;
-		for (size_t l = src->ndims; l-- > 0;) {
-			s_idx += src->strides[l] * src_idx[l];
-			dst_idx += op_strides[l] * src_idx[l];
-		}
-		dst->data_ptr[dst_idx] += src->data_ptr[s_idx];
-		src_idx[src->ndims - 1]++;
-		for (size_t l = src->ndims; l-- > 1;) {
-			if (src_idx[l] == src->dims[l]) {
-				src_idx[l] = 0;
-				src_idx[l - 1]++;
-			} else {
-				break;
-			}
-		}
-	}
 	return TENSOR_OK;
 }
+#undef SUM_ALONG_AXIS_ADD_LOOP
 
 struct tensor *tensor_permutate(const struct tensor *src, size_t n_dims, size_t axis_order[MAX_DIMS]) {
 	CHECK_OR_RETURN_NULL(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
@@ -1032,19 +1290,47 @@ struct tensor *tensor_swapaxes(const struct tensor *src, size_t axis_to_swap, si
 }
 
 // alpha set to 1 and beta set to 0 will clear every single output cell to zero before performing the addition
-enum tensor_status tensor_matmul(const struct tensor *a, const struct tensor *b, struct tensor *out) { return matmul_op(a, b, out, 1, 0); }
+enum tensor_status tensor_matmul(const struct tensor *a, const struct tensor *b, struct tensor *out) {
+	CHECK_OR_RETURN_STATUS(a != NULL, TENSOR_ERR_ARGUMENT, "tensor 'a' set to NULL");
+	CHECK_OR_RETURN_STATUS(b != NULL, TENSOR_ERR_ARGUMENT, "tensor 'b' set to NULL");
+	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "output tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(a->dtype == b->dtype && a->dtype == out->dtype, TENSOR_ERR_DTYPE, "at least two of the three tensors have different types, 'a' %d, 'b' %d, 'out' %d", (int)a->dtype, (int)b->dtype, (int)out->dtype);
+	switch (a->dtype) {
+	case DATA_TYPE_FLOAT32: {
+		return matmul_op_f32(a, b, out, 1, 0);
+	};
+	case DATA_TYPE_INT64: {
+		SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_NOT_IMPLEMENTED, "matmul operation not yet implemented for int64_t data type");
+	};
+	}
+	return TENSOR_OK;
+}
 
 // alpha set to 1 and beta set to 1 will not clear every single output cell to zero before performing the addition, so it's like compute a @ b and add the result to out
-enum tensor_status tensor_matmul_add_to(const struct tensor *a, const struct tensor *b, struct tensor *out) { return matmul_op(a, b, out, 1, 1); }
+enum tensor_status tensor_matmul_add_to(const struct tensor *a, const struct tensor *b, struct tensor *out) {
+	CHECK_OR_RETURN_STATUS(a != NULL, TENSOR_ERR_ARGUMENT, "tensor 'a' set to NULL");
+	CHECK_OR_RETURN_STATUS(b != NULL, TENSOR_ERR_ARGUMENT, "tensor 'b' set to NULL");
+	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "output tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(a->dtype == b->dtype && a->dtype == out->dtype, TENSOR_ERR_DTYPE, "at least two of the three tensors have different types, 'a' %d, 'b' %d, 'out' %d", (int)a->dtype, (int)b->dtype, (int)out->dtype);
+	switch (a->dtype) {
+	case DATA_TYPE_FLOAT32: {
+		return matmul_op_f32(a, b, out, 1, 1);
+	};
+	case DATA_TYPE_INT64: {
+		SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_NOT_IMPLEMENTED, "matmul_add_to operation not yet implemented for int64_t data type");
+	};
+	}
+	return TENSOR_OK;
+}
 
-static enum tensor_status matmul_op(const struct tensor *a, const struct tensor *b, struct tensor *out, float alpha, float beta) {
+static enum tensor_status matmul_op_f32(const struct tensor *a, const struct tensor *b, struct tensor *out, float alpha, float beta) {
 	CHECK_OR_RETURN_STATUS(a != NULL, TENSOR_ERR_ARGUMENT, "tensor 'a' set to NULL");
 	CHECK_OR_RETURN_STATUS(b != NULL, TENSOR_ERR_ARGUMENT, "tensor 'b' set to NULL");
 	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "output tensor set to NULL");
 	CHECK_OR_RETURN_STATUS(a != out, TENSOR_ERR_ARGUMENT, "input tensor 'a' set to output tensor 'out'");
-	CHECK_OR_RETURN_STATUS(a->st != out->st, TENSOR_ERR_ARGUMENT, "input tensor 'a' and output tensor 'out', both share the same underlying storage, operation cannot be performed");
+	CHECK_OR_RETURN_STATUS(a->st != out->st, TENSOR_ERR_LAYOUT, "input tensor 'a' and output tensor 'out', both share the same underlying storage, operation cannot be performed");
 	CHECK_OR_RETURN_STATUS(b != out, TENSOR_ERR_ARGUMENT, "input tensor 'b' set to output tensor 'out'");
-	CHECK_OR_RETURN_STATUS(b->st != out->st, TENSOR_ERR_ARGUMENT, "input tensor 'b' and output tensor 'out', both share the same underlying storage, operation cannot be performed");
+	CHECK_OR_RETURN_STATUS(b->st != out->st, TENSOR_ERR_LAYOUT, "input tensor 'b' and output tensor 'out', both share the same underlying storage, operation cannot be performed");
 	CHECK_OR_RETURN_STATUS(a->ndims >= 2, TENSOR_ERR_SHAPE, "input tensor 'a' must have at least 2 dimensions");
 	CHECK_OR_RETURN_STATUS(b->ndims >= 2, TENSOR_ERR_SHAPE, "input tensor 'b' must have at least 2 dimensions");
 	CHECK_OR_RETURN_STATUS(out->ndims >= 2, TENSOR_ERR_SHAPE, "output tensor must have at least 2 dimensions");
@@ -1101,12 +1387,13 @@ static enum tensor_status matmul_op(const struct tensor *a, const struct tensor 
 			tmp_idx_b += tensor_b_op_strides[j] * batch_counter[j];
 			tmp_idx_o += out->strides[j] * batch_counter[j];
 		}
+
 		// clang-format off
-    gemm_2d_kernel(
+    gemm_2d_kernel_f32(
       a->dims[a->ndims - 2], a->dims[a->ndims - 1], b->dims[b->ndims - 1], 
-      (a->data_ptr + tmp_idx_a), a->strides[a->ndims - 2], a->strides[a->ndims - 1], 
-      (b->data_ptr + tmp_idx_b), b->strides[b->ndims - 2], b->strides[b->ndims - 1], 
-      (out->data_ptr + tmp_idx_o), out->strides[out->ndims - 2], out->strides[out->ndims - 1],
+      (tensor_f32(a) + tmp_idx_a), a->strides[a->ndims - 2], a->strides[a->ndims - 1], 
+      (tensor_f32(b) + tmp_idx_b), b->strides[b->ndims - 2], b->strides[b->ndims - 1], 
+      (tensor_f32(out) + tmp_idx_o), out->strides[out->ndims - 2], out->strides[out->ndims - 1],
       alpha, beta
     );
 		// clang-format on
@@ -1123,165 +1410,297 @@ static enum tensor_status matmul_op(const struct tensor *a, const struct tensor 
 
 /* ------------------------------------------------------------------------------------------------------------------------ */
 
+#define SUM_OVER_BROADCAST_AXES_ADD_LOOP(TYPE)                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *src_data_ = (const TYPE *)src->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+		TYPE *broadcasted_data_ = (TYPE *)broadcasted->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+		size_t idx_[MAX_DIMS] = {0};                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+		do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+			broadcasted_data_[index_to_offset(src->ndims, broadcasted_op_strides, idx_)] += src_data_[index_to_offset(src->ndims, src->strides, idx_)];                                                                                                                                                                                                                                                                                                                                                            \
+		} while (index_advance(src->ndims, src->dims, idx_));                                                                                                                                                                                                                                                                                                                                                                                                                                                      \
+	} while (0)
+
 // in this case the broadcasted tensor is considered the tensor broadcasted to fit the source tensor
 enum tensor_status tensor_sum_over_broadcast_axes_add_to(const struct tensor *src, struct tensor *broadcasted) {
 	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
 	CHECK_OR_RETURN_STATUS(broadcasted != NULL, TENSOR_ERR_ARGUMENT, "broadcasted tensor set to NULL");
-	CHECK_OR_RETURN_STATUS(src->ndims >= broadcasted->ndims, TENSOR_ERR_SHAPE, "source tensor has less dimensions than broadcasted tensor");
-
+	CHECK_OR_RETURN_STATUS(src->dtype == broadcasted->dtype, TENSOR_ERR_DTYPE, "both tensors must have the same type, got source %d and broadcasted %d", (int)src->dtype, (int)broadcasted->dtype);
+	CHECK_OR_RETURN_STATUS(src->ndims >= broadcasted->ndims, TENSOR_ERR_SHAPE, "source has fewer dimensions (%zu) than the broadcasted tensor (%zu)", src->ndims, broadcasted->ndims);
 	for (size_t j = broadcasted->ndims; j-- > 0;) {
-		CHECK_OR_RETURN_STATUS(broadcasted->strides[j] != 0, TENSOR_ERR_LAYOUT, "output tensor(the previously broadcasted tensor) is an expanded view, cannot write to an expanded tensor");
+		CHECK_OR_RETURN_STATUS(broadcasted->strides[j] != 0, TENSOR_ERR_LAYOUT, "broadcasted tensor is an expanded view, cannot write to it");
 	}
 
-	// find the axes by comparing the broadcasted tensor to output tensor
 	size_t broadcasted_op_strides[MAX_DIMS] = {0};
 	enum tensor_status s = compute_expanded_strides(broadcasted->ndims, broadcasted->dims, broadcasted->strides, src->ndims, src->dims, broadcasted_op_strides);
 	if (s != TENSOR_OK) {
 		return s;
 	}
 
-	size_t idx[MAX_DIMS] = {0};
-	do {
-		size_t idx_src = index_to_offset(src->ndims, src->strides, idx);
-		size_t idx_bcast = index_to_offset(src->ndims, broadcasted_op_strides, idx);
-		broadcasted->data_ptr[idx_bcast] += src->data_ptr[idx_src];
-	} while (index_advance(src->ndims, src->dims, idx));
+	DISPATCH_FN_BODY_FOR_DTYPES(src->dtype, SUM_OVER_BROADCAST_AXES_ADD_LOOP);
 	return TENSOR_OK;
 }
+
+#undef SUM_OVER_BROADCAST_AXES_ADD_LOOP
+
+/* sums every element of src into the single cell of out, ACCUMULATOR is wider than TYPE for floats */
+#define SUM_ALL_LOOP(TYPE, ACCUMULATOR)                                                                                                                                                                                                                                                                                                                                                                                                                                                                            \
+	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *src_data_ = (const TYPE *)src->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+		TYPE *out_data_ = (TYPE *)out->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+		ACCUMULATOR sum_ = 0;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      \
+		size_t idx_[MAX_DIMS] = {0};                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+		do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+			sum_ += (ACCUMULATOR)src_data_[index_to_offset(src->ndims, src->strides, idx_)];                                                                                                                                                                                                                                                                                                                                                                                                                       \
+		} while (index_advance(src->ndims, src->dims, idx_));                                                                                                                                                                                                                                                                                                                                                                                                                                                      \
+		out_data_[0] = (TYPE)sum_;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 \
+	} while (0)
 
 enum tensor_status tensor_sum_all(const struct tensor *src, struct tensor *out) {
 	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
-	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "output tensor is set to NULL");
-	CHECK_OR_RETURN_STATUS(out->ndims == 2, TENSOR_ERR_ARGUMENT, "output tensor must be a two dimensional tensor");
-	CHECK_OR_RETURN_STATUS(out->dims[0] == 1 && out->dims[1] == 1, TENSOR_ERR_SHAPE, "output tensor must have 2 dimensions and should be [1, 1], got: dims %zu, with [%zu, %zu] shape", out->ndims, out->dims[0], out->dims[1]);
+	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "output tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(src->dtype == out->dtype, TENSOR_ERR_DTYPE, "both tensors must have the same type, got source %d and out %d", (int)src->dtype, (int)out->dtype);
+	CHECK_OR_RETURN_STATUS(out->ndims == 2 && out->dims[0] == 1 && out->dims[1] == 1, TENSOR_ERR_SHAPE, "output tensor must be [1, 1], got %zu dims", out->ndims);
 
-	out->data_ptr[0] = 0.0f;
-	size_t idx[MAX_DIMS] = {0};
-	do {
-		size_t idx_src = index_to_offset(src->ndims, src->strides, idx);
-		out->data_ptr[0] += src->data_ptr[idx_src];
-	} while (index_advance(src->ndims, src->dims, idx));
+	switch (src->dtype) {
+	case DATA_TYPE_FLOAT32:
+		SUM_ALL_LOOP(float, double); /* use double accumulator, no precision loss over long sums */
+		break;
+	case DATA_TYPE_INT64:
+		SUM_ALL_LOOP(int64_t, int64_t); /* integers stay exact in their own type */
+		break;
+	default:
+		SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_DTYPE, "sum_all does not support data type %d", (int)src->dtype);
+	}
 	return TENSOR_OK;
 }
 
+#undef SUM_ALL_LOOP
+
 // return the value of a [1, 1, 1] - single element tensor of any dimension
-enum tensor_status tensor_item(const struct tensor *src, float *value) {
+enum tensor_status tensor_item_f32(const struct tensor *src, float *value) {
 	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(src->dtype == DATA_TYPE_FLOAT32, TENSOR_ERR_DTYPE, "source tensor data type must be float(32bits)");
 	CHECK_OR_RETURN_STATUS(value != NULL, TENSOR_ERR_ARGUMENT, "value to write to is set to NULL");
 
 	for (size_t i = src->ndims; i-- > 0;) {
 		CHECK_OR_RETURN_STATUS(src->dims[i] == 1, TENSOR_ERR_SHAPE, "source tensor packs more than a single element, has more than 1 dimension at %zu dim with value as %zu", i, src->dims[i]);
 	}
-	*value = *src->data_ptr;
+	float *src_data_ptr = tensor_f32(src);
+	*value = *src_data_ptr;
 	return TENSOR_OK;
 }
 
-enum tensor_status tensor_relu(const struct tensor *src, struct tensor *out) { return tensor_maximum_scalar(src, 0.0f, out); }
+// return the value of a [1, 1, 1] - single element tensor of any dimension
+enum tensor_status tensor_item_i64(const struct tensor *src, int64_t *value) {
+	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(src->dtype == DATA_TYPE_INT64, TENSOR_ERR_DTYPE, "source tensor data type must be int64_t(64bits)");
+	CHECK_OR_RETURN_STATUS(value != NULL, TENSOR_ERR_ARGUMENT, "value to write to is set to NULL");
 
-// grad_out means the gradient coming in, the grad_in means what we calculate to send back, so it maintains the src, out order
+	for (size_t i = src->ndims; i-- > 0;) {
+		CHECK_OR_RETURN_STATUS(src->dims[i] == 1, TENSOR_ERR_SHAPE, "source tensor packs more than a single element, has more than 1 dimension at %zu dim with value as %zu", i, src->dims[i]);
+	}
+	int64_t *src_data_ptr = tensor_i64(src);
+	*value = *src_data_ptr;
+	return TENSOR_OK;
+}
+
+enum tensor_status tensor_relu(const struct tensor *src, struct tensor *out) { return tensor_unary_op(src, out, TENSOR_UNARY_OP_RELU); }
+
+#define RELU_BACKWARD_LOOP(TYPE)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *input_data_ = (const TYPE *)input->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+		const TYPE *grad_out_data_ = (const TYPE *)grad_out->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                             \
+		TYPE *grad_in_data_ = (TYPE *)grad_in->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		size_t idx_[MAX_DIMS] = {0};                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+		do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+			const TYPE x_ = input_data_[index_to_offset(input->ndims, input->strides, idx_)];                                                                                                                                                                                                                                                                                                                                                                                                                      \
+			if (x_ > (TYPE)0) {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    \
+				grad_in_data_[index_to_offset(grad_in->ndims, grad_in->strides, idx_)] += grad_out_data_[index_to_offset(grad_out->ndims, grad_out->strides, idx_)];                                                                                                                                                                                                                                                                                                                                               \
+			}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      \
+		} while (index_advance(input->ndims, input->dims, idx_));                                                                                                                                                                                                                                                                                                                                                                                                                                                  \
+	} while (0)
+
+// grad_out means the gradient coming in, the grad_in means what we calculate to send back, so it maintains the src, out order - grad_in += grad_out wherever input > 0
 enum tensor_status tensor_relu_backward_add_to(const struct tensor *input, const struct tensor *grad_out, struct tensor *grad_in) {
 	CHECK_OR_RETURN_STATUS(input != NULL, TENSOR_ERR_ARGUMENT, "input tensor set to NULL");
-	CHECK_OR_RETURN_STATUS(grad_out != NULL, TENSOR_ERR_ARGUMENT, "tensor with gradients of the output values set to NULL");
-	CHECK_OR_RETURN_STATUS(grad_in != NULL, TENSOR_ERR_ARGUMENT, "tensor with gradients of the input values set to NULL");
-	CHECK_OR_RETURN_STATUS(input->ndims == grad_out->ndims, TENSOR_ERR_SHAPE, "input tensor and tensor with gradients of the output values have different dimensions");
-	CHECK_OR_RETURN_STATUS(input->ndims == grad_in->ndims, TENSOR_ERR_SHAPE, "input tensor and tensor with gradients of the input values have different dimensions");
+	CHECK_OR_RETURN_STATUS(grad_out != NULL, TENSOR_ERR_ARGUMENT, "gradient of the output set to NULL");
+	CHECK_OR_RETURN_STATUS(grad_in != NULL, TENSOR_ERR_ARGUMENT, "gradient of the input set to NULL");
+	CHECK_OR_RETURN_STATUS(input->dtype == grad_out->dtype && input->dtype == grad_in->dtype, TENSOR_ERR_DTYPE, "input and both gradients must have the same type");
+	CHECK_OR_RETURN_STATUS(input->ndims == grad_out->ndims && input->ndims == grad_in->ndims, TENSOR_ERR_SHAPE, "input and both gradients must have the same number of dimensions");
 	for (size_t i = input->ndims; i-- > 0;) {
-		CHECK_OR_RETURN_STATUS(input->dims[i] == grad_out->dims[i], TENSOR_ERR_SHAPE, "input tensor and tensor with gradients of the output values have different dimensions for dimension %zu as input: %zu, grad_out: %zu", i, input->dims[i], grad_out->dims[i]);
-		CHECK_OR_RETURN_STATUS(input->dims[i] == grad_in->dims[i], TENSOR_ERR_SHAPE, "input tensor and tensor with gradients of the input have different dimensions for dimension %zu as input: %zu, grad_in: %zu", i, input->dims[i], grad_in->dims[i]);
-		CHECK_OR_RETURN_STATUS(grad_in->strides[i] != 0, TENSOR_ERR_LAYOUT, "tensor with gradients of the input is an expanded view, cannot write to an expanded view");
+		CHECK_OR_RETURN_STATUS(input->dims[i] == grad_out->dims[i] && input->dims[i] == grad_in->dims[i], TENSOR_ERR_SHAPE, "shapes differ at dimension %zu: input %zu, gradient of the output %zu, gradient of the input %zu", i, input->dims[i], grad_out->dims[i], grad_in->dims[i]);
+		CHECK_OR_RETURN_STATUS(grad_in->strides[i] != 0, TENSOR_ERR_LAYOUT, "gradient of the input is an expanded view, cannot write to it");
 	}
 
-	size_t idx[MAX_DIMS] = {0};
-	do {
-		size_t input_idx = index_to_offset(input->ndims, input->strides, idx);
-		size_t grad_out_idx = index_to_offset(input->ndims, grad_out->strides, idx);
-		size_t grad_in_idx = index_to_offset(input->ndims, grad_in->strides, idx);
-		grad_in->data_ptr[grad_in_idx] += input->data_ptr[input_idx] > 0 ? grad_out->data_ptr[grad_out_idx] : 0.0f;
-	} while (index_advance(input->ndims, input->dims, idx));
+	switch (input->dtype) {
+	case DATA_TYPE_FLOAT32:
+		RELU_BACKWARD_LOOP(float);
+		break;
+	default:
+		SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_DTYPE, "relu backward needs a floating type, got %d", (int)input->dtype);
+	}
 	return TENSOR_OK;
 }
 
-enum tensor_status tensor_tanh(const struct tensor *src, struct tensor *out) { return tensor_unary_op(src, out, op_tanh); }
+#undef RELU_BACKWARD_LOOP
 
-// grad_out means the gradient coming in, the grad_in means what we calculate to send back
+enum tensor_status tensor_tanh(const struct tensor *src, struct tensor *out) { return tensor_unary_op(src, out, TENSOR_UNARY_OP_TANH); }
+
+#define TANH_BACKWARD_LOOP(TYPE)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *output_data_ = (const TYPE *)output->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                 \
+		const TYPE *grad_out_data_ = (const TYPE *)grad_out->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                             \
+		TYPE *grad_in_data_ = (TYPE *)grad_in->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		size_t idx_[MAX_DIMS] = {0};                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+		do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+			const TYPE y_ = output_data_[index_to_offset(output->ndims, output->strides, idx_)];                                                                                                                                                                                                                                                                                                                                                                                                                   \
+			grad_in_data_[index_to_offset(grad_in->ndims, grad_in->strides, idx_)] += grad_out_data_[index_to_offset(grad_out->ndims, grad_out->strides, idx_)] * ((TYPE)1 - y_ * y_);                                                                                                                                                                                                                                                                                                                             \
+		} while (index_advance(output->ndims, output->dims, idx_));                                                                                                                                                                                                                                                                                                                                                                                                                                                \
+	} while (0)
+
+// grad_out means the gradient coming in, the grad_in means what we calculate to send back - grad_in += grad_out * (1 - output^2), using tanh own output
 enum tensor_status tensor_tanh_backward_add_to(const struct tensor *output, const struct tensor *grad_out, struct tensor *grad_in) {
 	CHECK_OR_RETURN_STATUS(output != NULL, TENSOR_ERR_ARGUMENT, "output tensor set to NULL");
-	CHECK_OR_RETURN_STATUS(grad_out != NULL, TENSOR_ERR_ARGUMENT, "tensor with gradients of the output values set to NULL");
-	CHECK_OR_RETURN_STATUS(grad_in != NULL, TENSOR_ERR_ARGUMENT, "tensor with gradients of the input values set to NULL");
-	CHECK_OR_RETURN_STATUS(output->ndims == grad_out->ndims, TENSOR_ERR_SHAPE, "output tensor and tensor with gradients of the output values have different dimensions");
-	CHECK_OR_RETURN_STATUS(output->ndims == grad_in->ndims, TENSOR_ERR_SHAPE, "output tensor and tensor with gradients of the input values have different dimensions");
+	CHECK_OR_RETURN_STATUS(grad_out != NULL, TENSOR_ERR_ARGUMENT, "gradient of the output set to NULL");
+	CHECK_OR_RETURN_STATUS(grad_in != NULL, TENSOR_ERR_ARGUMENT, "gradient of the input set to NULL");
+	CHECK_OR_RETURN_STATUS(output->dtype == grad_out->dtype && output->dtype == grad_in->dtype, TENSOR_ERR_DTYPE, "output and both gradients must have the same type");
+	CHECK_OR_RETURN_STATUS(output->ndims == grad_out->ndims && output->ndims == grad_in->ndims, TENSOR_ERR_SHAPE, "output and both gradients must have the same number of dimensions");
 	for (size_t i = output->ndims; i-- > 0;) {
-		CHECK_OR_RETURN_STATUS(output->dims[i] == grad_out->dims[i], TENSOR_ERR_SHAPE, "ouput tensor and tensor with gradients of the output values have different dimensions for dimension %zu as output: %zu, grad_out: %zu", i, output->dims[i], grad_out->dims[i]);
-		CHECK_OR_RETURN_STATUS(output->dims[i] == grad_in->dims[i], TENSOR_ERR_SHAPE, "output tensor and tensor with gradients of the input have different dimensions for dimension %zu as output: %zu, grad_in: %zu", i, output->dims[i], grad_in->dims[i]);
-		CHECK_OR_RETURN_STATUS(grad_in->strides[i] != 0, TENSOR_ERR_LAYOUT, "tensor with gradients of the input is an expanded view, cannot write to an expanded view");
+		CHECK_OR_RETURN_STATUS(output->dims[i] == grad_out->dims[i] && output->dims[i] == grad_in->dims[i], TENSOR_ERR_SHAPE, "shapes differ at dimension %zu: output %zu, gradient of the output %zu, gradient of the input %zu", i, output->dims[i], grad_out->dims[i], grad_in->dims[i]);
+		CHECK_OR_RETURN_STATUS(grad_in->strides[i] != 0, TENSOR_ERR_LAYOUT, "gradient of the input is an expanded view, cannot write to it");
 	}
-	size_t idx[MAX_DIMS] = {0};
-	do {
-		size_t output_idx = index_to_offset(output->ndims, output->strides, idx);
-		size_t grad_out_idx = index_to_offset(output->ndims, grad_out->strides, idx);
-		size_t grad_in_idx = index_to_offset(output->ndims, grad_in->strides, idx);
-		float tmp = output->data_ptr[output_idx];
-		grad_in->data_ptr[grad_in_idx] += grad_out->data_ptr[grad_out_idx] * (1.0f - tmp * tmp);
-	} while (index_advance(output->ndims, output->dims, idx));
+
+	switch (output->dtype) {
+	case DATA_TYPE_FLOAT32:
+		TANH_BACKWARD_LOOP(float);
+		break;
+	default:
+		SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_DTYPE, "tanh backward needs a floating type, got %d", (int)output->dtype);
+	}
 	return TENSOR_OK;
 }
 
-// returns a single value containing the loss as a tensor with dims [1, 1]
+#undef TANH_BACKWARD_LOOP
+
+#define MSE_LOOP(TYPE, ACCUMULATOR)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                \
+	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *prediction_data_ = (const TYPE *)prediction->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                         \
+		const TYPE *target_data_ = (const TYPE *)target->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                 \
+		TYPE *loss_data_ = (TYPE *)loss_out->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                             \
+		ACCUMULATOR sum_of_squares_ = 0;                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		size_t idx_[MAX_DIMS] = {0};                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+		do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+			const ACCUMULATOR difference_ = (ACCUMULATOR)prediction_data_[index_to_offset(prediction->ndims, prediction->strides, idx_)] - (ACCUMULATOR)target_data_[index_to_offset(target->ndims, target->strides, idx_)];                                                                                                                                                                                                                                                                                       \
+			sum_of_squares_ += difference_ * difference_;                                                                                                                                                                                                                                                                                                                                                                                                                                                          \
+		} while (index_advance(prediction->ndims, prediction->dims, idx_));                                                                                                                                                                                                                                                                                                                                                                                                                                        \
+		loss_data_[0] = (TYPE)(sum_of_squares_ / (ACCUMULATOR)prediction->n_elements);                                                                                                                                                                                                                                                                                                                                                                                                                             \
+	} while (0)
+
 enum tensor_status tensor_mse(const struct tensor *prediction, const struct tensor *target, struct tensor *loss_out) {
-	CHECK_OR_RETURN_STATUS(prediction != NULL, TENSOR_ERR_ARGUMENT, "tensor with prediction values set to NULL");
-	CHECK_OR_RETURN_STATUS(target != NULL, TENSOR_ERR_ARGUMENT, "tensor with target values set to NULL");
-	CHECK_OR_RETURN_STATUS(loss_out != NULL, TENSOR_ERR_ARGUMENT, "output tensor set to NULL");
-	CHECK_OR_RETURN_STATUS(prediction->ndims == target->ndims, TENSOR_ERR_SHAPE, "tensor with predictions and tensor with target values have different dimensions");
+	CHECK_OR_RETURN_STATUS(prediction != NULL, TENSOR_ERR_ARGUMENT, "prediction tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(target != NULL, TENSOR_ERR_ARGUMENT, "target tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(loss_out != NULL, TENSOR_ERR_ARGUMENT, "loss output tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(prediction->dtype == target->dtype && prediction->dtype == loss_out->dtype, TENSOR_ERR_DTYPE, "prediction, target and loss must have the same type");
+	CHECK_OR_RETURN_STATUS(prediction->ndims == target->ndims, TENSOR_ERR_SHAPE, "prediction (%zu dims) and target (%zu dims) differ", prediction->ndims, target->ndims);
 	for (size_t i = prediction->ndims; i-- > 0;) {
-		CHECK_OR_RETURN_STATUS(prediction->dims[i] == target->dims[i], TENSOR_ERR_SHAPE, "tensor with predictions and tensor with target values have different dimensions for dimension %zu as prediction: %zu, target: %zu", i, prediction->dims[i], target->dims[i]);
+		CHECK_OR_RETURN_STATUS(prediction->dims[i] == target->dims[i], TENSOR_ERR_SHAPE, "prediction and target differ at dimension %zu: %zu vs %zu", i, prediction->dims[i], target->dims[i]);
 	}
-	CHECK_OR_RETURN_STATUS(loss_out->ndims == 2 && loss_out->dims[0] == 1 && loss_out->dims[1] == 1, TENSOR_ERR_SHAPE, "loss output must be [1, 1], got ndims %zu", loss_out->ndims);
+	CHECK_OR_RETURN_STATUS(loss_out->ndims == 2 && loss_out->dims[0] == 1 && loss_out->dims[1] == 1, TENSOR_ERR_SHAPE, "loss output must be [1, 1], got %zu dims", loss_out->ndims);
 
-	size_t idx[MAX_DIMS] = {0};
-	double element_count = (double)prediction->n_elements;
-	double sum_of_squares = 0.0;
-	do {
-		size_t prediction_idx = index_to_offset(prediction->ndims, prediction->strides, idx);
-		size_t target_idx = index_to_offset(target->ndims, target->strides, idx);
-		double difference = (double)prediction->data_ptr[prediction_idx] - (double)target->data_ptr[target_idx];
-		sum_of_squares += (difference * difference);
-	} while (index_advance(prediction->ndims, prediction->dims, idx));
-	loss_out->data_ptr[0] = (float)(sum_of_squares / element_count);
+	switch (prediction->dtype) {
+	case DATA_TYPE_FLOAT32:
+		MSE_LOOP(float, double);
+		break;
+	default:
+		SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_DTYPE, "mse needs a floating type, got %d", (int)prediction->dtype);
+	}
 	return TENSOR_OK;
 }
 
-// mse backwards assume the grad_out coming from the output nodes are a [1, 1] tensor
+#undef MSE_LOOP
+
+#define MSE_BACKWARD_LOOP(TYPE)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    \
+	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *input_data_ = (const TYPE *)input->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+		const TYPE *target_data_ = (const TYPE *)target->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                 \
+		const TYPE *grad_out_data_ = (const TYPE *)grad_out->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                             \
+		TYPE *grad_in_data_ = (TYPE *)grad_in->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE scale_ = grad_out_data_[0] * (TYPE)2 / (TYPE)input->n_elements;                                                                                                                                                                                                                                                                                                                                                                                                                                 \
+		size_t idx_[MAX_DIMS] = {0};                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+		do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+			const TYPE difference_ = input_data_[index_to_offset(input->ndims, input->strides, idx_)] - target_data_[index_to_offset(target->ndims, target->strides, idx_)];                                                                                                                                                                                                                                                                                                                                       \
+			grad_in_data_[index_to_offset(grad_in->ndims, grad_in->strides, idx_)] += scale_ * difference_;                                                                                                                                                                                                                                                                                                                                                                                                        \
+		} while (index_advance(input->ndims, input->dims, idx_));                                                                                                                                                                                                                                                                                                                                                                                                                                                  \
+	} while (0)
+
+// grad_in += grad_out * 2 * (input - target) / n, - grad_out is the [1, 1] gradient of the loss basically the mean of the squared differences, as a [1, 1] tensor
 enum tensor_status tensor_mse_backward_add_to(const struct tensor *input, const struct tensor *target, const struct tensor *grad_out, struct tensor *grad_in) {
-	CHECK_OR_RETURN_STATUS(input != NULL, TENSOR_ERR_ARGUMENT, "tensor with input/prediction values set to NULL");
-	CHECK_OR_RETURN_STATUS(target != NULL, TENSOR_ERR_ARGUMENT, "tensor with target values set to NULL");
-	CHECK_OR_RETURN_STATUS(grad_out != NULL, TENSOR_ERR_ARGUMENT, "tensor with gradients of the output values set to NULL");
-	CHECK_OR_RETURN_STATUS(grad_in != NULL, TENSOR_ERR_ARGUMENT, "tensor with gradients of the input values set to NULL");
-	CHECK_OR_RETURN_STATUS(input->ndims == grad_in->ndims, TENSOR_ERR_SHAPE, "input tensor and tensor with gradients of the input values have different dimensions");
-	CHECK_OR_RETURN_STATUS(input->ndims == target->ndims, TENSOR_ERR_SHAPE, "input tensor and tensor with target values have different dimensions");
+	CHECK_OR_RETURN_STATUS(input != NULL, TENSOR_ERR_ARGUMENT, "input (prediction) tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(target != NULL, TENSOR_ERR_ARGUMENT, "target tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(grad_out != NULL, TENSOR_ERR_ARGUMENT, "gradient of the output set to NULL");
+	CHECK_OR_RETURN_STATUS(grad_in != NULL, TENSOR_ERR_ARGUMENT, "gradient of the input set to NULL");
+	CHECK_OR_RETURN_STATUS(input->dtype == target->dtype && input->dtype == grad_out->dtype && input->dtype == grad_in->dtype, TENSOR_ERR_DTYPE, "input, target and both gradients must have the same type");
+	CHECK_OR_RETURN_STATUS(grad_out->ndims == 2 && grad_out->dims[0] == 1 && grad_out->dims[1] == 1, TENSOR_ERR_SHAPE, "gradient of the output must be [1, 1], got %zu dims", grad_out->ndims);
+	CHECK_OR_RETURN_STATUS(input->ndims == target->ndims && input->ndims == grad_in->ndims, TENSOR_ERR_SHAPE, "input, target and the gradient of the input must have the same number of dimensions");
 	for (size_t i = input->ndims; i-- > 0;) {
-		CHECK_OR_RETURN_STATUS(input->dims[i] == grad_in->dims[i], TENSOR_ERR_SHAPE, "input tensor and tensor with gradients of the input have different dimensions for dimension %zu as input: %zu, grad_in: %zu", i, input->dims[i], grad_in->dims[i]);
-		CHECK_OR_RETURN_STATUS(input->dims[i] == target->dims[i], TENSOR_ERR_SHAPE, "input tensor and tensor with target values have different dimensions for dimension %zu as input: %zu, target: %zu", i, input->dims[i], target->dims[i]);
-		CHECK_OR_RETURN_STATUS(grad_in->strides[i] != 0, TENSOR_ERR_LAYOUT, "tensor with gradients of the input is an expanded view, cannot write to an expanded view");
+		CHECK_OR_RETURN_STATUS(input->dims[i] == target->dims[i] && input->dims[i] == grad_in->dims[i], TENSOR_ERR_SHAPE, "shapes differ at dimension %zu: input %zu, target %zu, gradient of the input %zu", i, input->dims[i], target->dims[i], grad_in->dims[i]);
+		CHECK_OR_RETURN_STATUS(grad_in->strides[i] != 0, TENSOR_ERR_LAYOUT, "gradient of the input is an expanded view, cannot write to it");
 	}
-	CHECK_OR_RETURN_STATUS(grad_out->ndims == 2 && grad_out->dims[0] == 1 && grad_out->dims[1] == 1, TENSOR_ERR_SHAPE, "gradient of the output must be [1, 1], got ndims %zu", grad_out->ndims);
 
-	size_t idx[MAX_DIMS] = {0};
-	float element_count = (float)input->n_elements;
-	float scale = (float)grad_out->data_ptr[0] * 2.0f / element_count;
-	do {
-		size_t input_idx = index_to_offset(input->ndims, input->strides, idx);
-		size_t target_idx = index_to_offset(target->ndims, target->strides, idx);
-		size_t grad_in_idx = index_to_offset(grad_in->ndims, grad_in->strides, idx);
-		float difference = (input->data_ptr[input_idx] - target->data_ptr[target_idx]);
-		grad_in->data_ptr[grad_in_idx] += scale * difference;
-	} while (index_advance(input->ndims, input->dims, idx));
+	switch (input->dtype) {
+	case DATA_TYPE_FLOAT32:
+		MSE_BACKWARD_LOOP(float);
+		break;
+	default:
+		SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_DTYPE, "mse backward needs a floating type, got %d", (int)input->dtype);
+	}
 	return TENSOR_OK;
 }
 
-enum tensor_status tensor_softmax_cross_entropy_hard_labels(const struct tensor *logits, const struct tensor_indices *labels, struct tensor *loss_out, struct tensor *probabilities_saved) {
+#undef MSE_BACKWARD_LOOP
+
+#define SOFTMAX_CE_HARD_LOOP(TYPE, ACCUMULATOR)                                                                                                                                                                                                                                                                                                                                                                                                                                                                    \
+	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *logits_data_ = (const TYPE *)logits->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                 \
+		const int64_t *labels_data_ = (const int64_t *)labels->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		TYPE *loss_data_ = (TYPE *)loss_out->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                             \
+		TYPE *probabilities_data_ = (probabilities_saved != NULL) ? (TYPE *)probabilities_saved->data_ptr : NULL;                                                                                                                                                                                                                                                                                                                                                                                                  \
+		const size_t column_stride_ = logits->strides[1];                                                                                                                                                                                                                                                                                                                                                                                                                                                          \
+		ACCUMULATOR loss_ = 0;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+		for (size_t i_ = 0; i_ < n_labels; i_++) {                                                                                                                                                                                                                                                                                                                                                                                                                                                                 \
+			const TYPE *row_ = logits_data_ + i_ * logits->strides[0];                                                                                                                                                                                                                                                                                                                                                                                                                                             \
+			TYPE max_ = row_[0];                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+			for (size_t j_ = 1; j_ < n_classes; j_++) {                                                                                                                                                                                                                                                                                                                                                                                                                                                            \
+				if (row_[j_ * column_stride_] > max_) {                                                                                                                                                                                                                                                                                                                                                                                                                                                            \
+					max_ = row_[j_ * column_stride_];                                                                                                                                                                                                                                                                                                                                                                                                                                                              \
+				}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  \
+			}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      \
+			TYPE sum_ = 0;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         \
+			for (size_t j_ = 0; j_ < n_classes; j_++) {                                                                                                                                                                                                                                                                                                                                                                                                                                                            \
+				sum_ += exp(row_[j_ * column_stride_] - max_);                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+			}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      \
+			const TYPE log_sum_exp_ = log(sum_);                                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+			if (probabilities_data_ != NULL) {                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+				TYPE *probabilities_row_ = probabilities_data_ + i_ * probabilities_saved->strides[0];                                                                                                                                                                                                                                                                                                                                                                                                             \
+				for (size_t j_ = 0; j_ < n_classes; j_++) {                                                                                                                                                                                                                                                                                                                                                                                                                                                        \
+					probabilities_row_[j_ * probabilities_saved->strides[1]] = exp(row_[j_ * column_stride_] - max_) / sum_;                                                                                                                                                                                                                                                                                                                                                                                       \
+				}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  \
+			}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      \
+			/* loss for one row = -(z[label] - max - log_sum_exp) */                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+			const size_t label_ = (size_t)labels_data_[i_ * labels->strides[0]];                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+			loss_ += -((ACCUMULATOR)row_[label_ * column_stride_] - (ACCUMULATOR)max_ - (ACCUMULATOR)log_sum_exp_);                                                                                                                                                                                                                                                                                                                                                                                                \
+		}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          \
+		loss_data_[0] = (TYPE)(loss_ / (ACCUMULATOR)n_labels);                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+	} while (0)
+
+/* labels: int64 [N, 1]; logits: [N, C]; loss_out: [1, 1]; probabilities_saved: [N, C] or NULL */
+enum tensor_status tensor_softmax_cross_entropy_hard_labels(const struct tensor *logits, const struct tensor *labels, struct tensor *loss_out, struct tensor *probabilities_saved) {
 	CHECK_OR_RETURN_STATUS(logits != NULL, TENSOR_ERR_ARGUMENT, "logits tensor set to NULL");
 	CHECK_OR_RETURN_STATUS(labels != NULL, TENSOR_ERR_ARGUMENT, "labels set to NULL");
 	CHECK_OR_RETURN_STATUS(loss_out != NULL, TENSOR_ERR_ARGUMENT, "loss output tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(tensor_data_type_is_floating(logits->dtype), TENSOR_ERR_DTYPE, "logits must have a floating type, got %d", (int)logits->dtype);
+	CHECK_OR_RETURN_STATUS(labels->dtype == DATA_TYPE_INT64, TENSOR_ERR_DTYPE, "labels must be int64, got %d", (int)labels->dtype);
+	CHECK_OR_RETURN_STATUS(loss_out->dtype == logits->dtype, TENSOR_ERR_DTYPE, "loss output must have the same type as the logits");
 	CHECK_OR_RETURN_STATUS(logits->ndims == 2, TENSOR_ERR_SHAPE, "logits must be [N, C], got %zu dims", logits->ndims);
 
 	const size_t n_labels = logits->dims[0];
@@ -1290,49 +1709,58 @@ enum tensor_status tensor_softmax_cross_entropy_hard_labels(const struct tensor 
 	CHECK_OR_RETURN_STATUS(labels->ndims == 2 && labels->dims[0] == n_labels && labels->dims[1] == 1, TENSOR_ERR_SHAPE, "labels must be [%zu, 1]", n_labels);
 	CHECK_OR_RETURN_STATUS(loss_out->ndims == 2 && loss_out->dims[0] == 1 && loss_out->dims[1] == 1, TENSOR_ERR_SHAPE, "loss output must be [1, 1]");
 	if (probabilities_saved != NULL) {
+		CHECK_OR_RETURN_STATUS(probabilities_saved->dtype == logits->dtype, TENSOR_ERR_DTYPE, "probabilities_saved must have the same type as the logits");
 		CHECK_OR_RETURN_STATUS(probabilities_saved->ndims == 2 && probabilities_saved->dims[0] == n_labels && probabilities_saved->dims[1] == n_classes, TENSOR_ERR_SHAPE, "probabilities_saved must be [%zu, %zu]", n_labels, n_classes);
 		CHECK_OR_RETURN_STATUS(probabilities_saved->strides[0] != 0 && probabilities_saved->strides[1] != 0, TENSOR_ERR_LAYOUT, "probabilities_saved is an expanded view, cannot write to it");
 	}
+
+	/* every label checked before anything is written */
+	const int64_t *labels_data = (const int64_t *)labels->data_ptr;
 	for (size_t i = 0; i < n_labels; i++) {
-		CHECK_OR_RETURN_STATUS(labels->data_ptr[i] < n_classes, TENSOR_ERR_ARGUMENT, "label %zu is %zu, must be in [0, %zu)", i, labels->data_ptr[i], n_classes);
+		const int64_t label = labels_data[i * labels->strides[0]];
+		CHECK_OR_RETURN_STATUS(label >= 0 && (uint64_t)label < n_classes, TENSOR_ERR_ARGUMENT, "label %zu is %lld, must be in [0, %zu)", i, (long long)label, n_classes);
 	}
 
-	const size_t column_stride = logits->strides[1];
-	double loss = 0.0;
-	for (size_t i = 0; i < n_labels; i++) {
-		const float *row = logits->data_ptr + i * logits->strides[0];
-
-		float max = row[0];
-		for (size_t j = 1; j < n_classes; j++) {
-			if (row[j * column_stride] > max) {
-				max = row[j * column_stride];
-			}
-		}
-		float sum = 0.0f;
-		for (size_t j = 0; j < n_classes; j++) {
-			sum += expf(row[j * column_stride] - max);
-		}
-		const float log_sum_exp = logf(sum);
-
-		if (probabilities_saved != NULL) {
-			float *probabilities_row = probabilities_saved->data_ptr + i * probabilities_saved->strides[0];
-			for (size_t j = 0; j < n_classes; j++) {
-				probabilities_row[j * probabilities_saved->strides[1]] = expf(row[j * column_stride] - max) / sum;
-			}
-		}
-		/* loss for one row = -(z[label] - max - log_sum_exp) */
-		const float correct_logit = row[labels->data_ptr[i] * column_stride];
-		loss += -((double)correct_logit - (double)max - (double)log_sum_exp);
+	switch (logits->dtype) {
+	case DATA_TYPE_FLOAT32:
+		SOFTMAX_CE_HARD_LOOP(float, double);
+		break;
+	default:
+		SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_DTYPE, "softmax cross-entropy needs a floating type, got %d", (int)logits->dtype);
 	}
-	loss_out->data_ptr[0] = (float)(loss / (double)n_labels);
 	return TENSOR_OK;
 }
 
-enum tensor_status tensor_softmax_cross_entropy_hard_labels_backward_add_to(const struct tensor *probabilities_saved, const struct tensor_indices *labels, const struct tensor *grad_out, struct tensor *grad_in) {
+#undef SOFTMAX_CE_HARD_LOOP
+
+#define SOFTMAX_CE_HARD_BACKWARD_LOOP(TYPE)                                                                                                                                                                                                                                                                                                                                                                                                                                                                        \
+	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *probabilities_data_ = (const TYPE *)probabilities_saved->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                             \
+		const int64_t *labels_data_ = (const int64_t *)labels->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *grad_out_data_ = (const TYPE *)grad_out->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                             \
+		TYPE *grad_in_data_ = (TYPE *)grad_in->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		/* grad_in += grad_out * (p - one_hot(label)) / N */                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+		const TYPE scale_ = grad_out_data_[0] / (TYPE)n_labels;                                                                                                                                                                                                                                                                                                                                                                                                                                                    \
+		for (size_t i_ = 0; i_ < n_labels; i_++) {                                                                                                                                                                                                                                                                                                                                                                                                                                                                 \
+			const TYPE *probabilities_row_ = probabilities_data_ + i_ * probabilities_saved->strides[0];                                                                                                                                                                                                                                                                                                                                                                                                           \
+			TYPE *grad_row_ = grad_in_data_ + i_ * grad_in->strides[0];                                                                                                                                                                                                                                                                                                                                                                                                                                            \
+			const size_t label_ = (size_t)labels_data_[i_ * labels->strides[0]];                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+			for (size_t j_ = 0; j_ < n_classes; j_++) {                                                                                                                                                                                                                                                                                                                                                                                                                                                            \
+				const TYPE target_ = (j_ == label_) ? (TYPE)1 : (TYPE)0;                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+				grad_row_[j_ * grad_in->strides[1]] += scale_ * (probabilities_row_[j_ * probabilities_saved->strides[1]] - target_);                                                                                                                                                                                                                                                                                                                                                                              \
+			}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      \
+		}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          \
+	} while (0)
+
+// labels: int64 [N, 1], probabilities_saved, grad_in: [N, C], grad_out: [1, 1], assumes the mean reduction of the forward pass
+enum tensor_status tensor_softmax_cross_entropy_hard_labels_backward_add_to(const struct tensor *probabilities_saved, const struct tensor *labels, const struct tensor *grad_out, struct tensor *grad_in) {
 	CHECK_OR_RETURN_STATUS(probabilities_saved != NULL, TENSOR_ERR_ARGUMENT, "saved probabilities set to NULL");
 	CHECK_OR_RETURN_STATUS(labels != NULL, TENSOR_ERR_ARGUMENT, "labels set to NULL");
 	CHECK_OR_RETURN_STATUS(grad_out != NULL, TENSOR_ERR_ARGUMENT, "gradient of the output set to NULL");
 	CHECK_OR_RETURN_STATUS(grad_in != NULL, TENSOR_ERR_ARGUMENT, "gradient of the input set to NULL");
+	CHECK_OR_RETURN_STATUS(tensor_data_type_is_floating(probabilities_saved->dtype), TENSOR_ERR_DTYPE, "saved probabilities must have a floating type, got %d", (int)probabilities_saved->dtype);
+	CHECK_OR_RETURN_STATUS(labels->dtype == DATA_TYPE_INT64, TENSOR_ERR_DTYPE, "labels must be int64, got %d", (int)labels->dtype);
+	CHECK_OR_RETURN_STATUS(grad_out->dtype == probabilities_saved->dtype && grad_in->dtype == probabilities_saved->dtype, TENSOR_ERR_DTYPE, "both gradients must have the same type as the saved probabilities");
 	CHECK_OR_RETURN_STATUS(probabilities_saved->ndims == 2, TENSOR_ERR_SHAPE, "saved probabilities must be [N, C], got %zu dims", probabilities_saved->ndims);
 
 	const size_t n_labels = probabilities_saved->dims[0];
@@ -1342,290 +1770,335 @@ enum tensor_status tensor_softmax_cross_entropy_hard_labels_backward_add_to(cons
 	CHECK_OR_RETURN_STATUS(grad_out->ndims == 2 && grad_out->dims[0] == 1 && grad_out->dims[1] == 1, TENSOR_ERR_SHAPE, "gradient of the output must be [1, 1]");
 	CHECK_OR_RETURN_STATUS(grad_in->ndims == 2 && grad_in->dims[0] == n_labels && grad_in->dims[1] == n_classes, TENSOR_ERR_SHAPE, "gradient of the input must be [%zu, %zu]", n_labels, n_classes);
 	CHECK_OR_RETURN_STATUS(grad_in->strides[0] != 0 && grad_in->strides[1] != 0, TENSOR_ERR_LAYOUT, "gradient of the input is an expanded view, cannot write to it");
+
+	const int64_t *labels_data = (const int64_t *)labels->data_ptr;
 	for (size_t i = 0; i < n_labels; i++) {
-		CHECK_OR_RETURN_STATUS(labels->data_ptr[i] < n_classes, TENSOR_ERR_ARGUMENT, "label %zu is %zu, must be in [0, %zu)", i, labels->data_ptr[i], n_classes);
+		const int64_t label = labels_data[i * labels->strides[0]];
+		CHECK_OR_RETURN_STATUS(label >= 0 && (uint64_t)label < n_classes, TENSOR_ERR_ARGUMENT, "label %zu is %lld, must be in [0, %zu)", i, (long long)label, n_classes);
 	}
 
-	/* grad_in += grad_out * (p - one_hot(label)) / N */
-	const float scale = grad_out->data_ptr[0] / (float)n_labels;
-	for (size_t i = 0; i < n_labels; i++) {
-		const float *probabilities_row = probabilities_saved->data_ptr + i * probabilities_saved->strides[0];
-		float *grad_row = grad_in->data_ptr + i * grad_in->strides[0];
-		for (size_t j = 0; j < n_classes; j++) {
-			const float target = (j == labels->data_ptr[i]) ? 1.0f : 0.0f;
-			grad_row[j * grad_in->strides[1]] += scale * (probabilities_row[j * probabilities_saved->strides[1]] - target);
-		}
+	switch (probabilities_saved->dtype) {
+	case DATA_TYPE_FLOAT32:
+		SOFTMAX_CE_HARD_BACKWARD_LOOP(float);
+		break;
+	default:
+		SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_DTYPE, "softmax cross-entropy backward needs a floating type, got %d", (int)probabilities_saved->dtype);
 	}
 	return TENSOR_OK;
 }
 
-// this accepts hard labels - [indices of the proper lables]
-// assumes the class axis in 1 - if not use tensor_permutation and tensor_clone to make a new contiguous tensor
-// so the intended shape of the logit tensor is 2D
-enum tensor_status tensor_softmax_cross_entropy_hard_raw_labels(const struct tensor *logits, const size_t n_labels, const size_t n_classes, const size_t *labels, struct tensor *loss_out, struct tensor *probabilities_saved) {
-	CHECK_OR_RETURN_STATUS(logits != NULL, TENSOR_ERR_ARGUMENT, "tensor with logit inputs set to NULL");
-	CHECK_OR_RETURN_STATUS(labels != NULL, TENSOR_ERR_ARGUMENT, "labels are set to NULL");
-	CHECK_OR_RETURN_STATUS(n_labels > 0, TENSOR_ERR_ARGUMENT, "number of labels set zero");
-	CHECK_OR_RETURN_STATUS(n_classes > 0, TENSOR_ERR_ARGUMENT, "number of classes set zero");
-	CHECK_OR_RETURN_STATUS(loss_out != NULL, TENSOR_ERR_ARGUMENT, "loss output tensor set to NULL");
-	CHECK_OR_RETURN_STATUS(loss_out->ndims == 2 && loss_out->dims[0] == 1 && loss_out->dims[1] == 1, TENSOR_ERR_SHAPE, "loss output tensor should be a [1, 1] tensor");
-	CHECK_OR_RETURN_STATUS(logits->ndims == 2 && logits->dims[0] == n_labels && logits->dims[1] == n_classes, TENSOR_ERR_SHAPE, "logits tensor should have 2 dims and dim[0] must be the number of label: %zu and the dim[1] should be equal to the number of classes: %zu", n_labels, n_classes);
-	if (probabilities_saved != NULL) {
-		for (size_t i = 0; i < probabilities_saved->ndims; i++) {
-			CHECK_OR_RETURN_STATUS(probabilities_saved->strides[i] != 0, TENSOR_ERR_LAYOUT, "tensor probabilities_saved is an expanded view, cannot write to a view");
-		}
-		CHECK_OR_RETURN_STATUS(probabilities_saved->ndims == 2 && probabilities_saved->dims[0] == n_labels && probabilities_saved->dims[1] == n_classes, TENSOR_ERR_SHAPE, "to save the probabilities, probabilities_saved tensor should have 2 dims and dim[0] must be the number of label: %zu and the dim[1] should be equal to the number of classes: %zu", n_labels, n_classes);
-	}
+#undef SOFTMAX_CE_HARD_BACKWARD_LOOP
 
-	for (size_t i = 0; i < n_labels; i++) {
-		CHECK_OR_RETURN_STATUS(labels[i] < n_classes, TENSOR_ERR_ARGUMENT, "each label must belong to a class, label at %zu is expected to be less than %zu, got %zu", i, n_classes, labels[i]);
-	}
+// every target row must be >= 0 and sum to 1 (within 1e-4)
+#define SOFT_TARGETS_VALIDATE(TYPE, ACCUMULATOR)                                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *targets_data_ = (const TYPE *)targets->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+		for (size_t i_ = 0; i_ < n_labels; i_++) {                                                                                                                                                                                                                                                                                                                                                                                                                                                                 \
+			ACCUMULATOR row_sum_ = 0;                                                                                                                                                                                                                                                                                                                                                                                                                                                                              \
+			for (size_t j_ = 0; j_ < n_classes; j_++) {                                                                                                                                                                                                                                                                                                                                                                                                                                                            \
+				const TYPE t_ = targets_data_[i_ * targets->strides[0] + j_ * targets->strides[1]];                                                                                                                                                                                                                                                                                                                                                                                                                \
+				CHECK_OR_RETURN_STATUS(t_ >= (TYPE)0, TENSOR_ERR_ARGUMENT, "target row %zu column %zu is negative (%g)", i_, j_, (double)t_);                                                                                                                                                                                                                                                                                                                                                                      \
+				row_sum_ += (ACCUMULATOR)t_;                                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+			}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      \
+			CHECK_OR_RETURN_STATUS(fabs((double)row_sum_ - 1.0) <= 1e-4, TENSOR_ERR_ARGUMENT, "target row %zu sums to %g, expected 1 (within 1e-4)", i_, (double)row_sum_);                                                                                                                                                                                                                                                                                                                                        \
+		}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          \
+	} while (0)
 
-	double loss = 0.0;
-
-	for (size_t i = 0; i < n_labels; i++) {
-		float sum = 0.0f;
-		float log_sum_exp = 0.0f;
-		float max = logits->data_ptr[i * logits->strides[0] + 0 * logits->strides[1]];
-		for (size_t j = 1; j < n_classes; j++) {
-			max = logits->data_ptr[i * logits->strides[0] + j * logits->strides[1]] > max ? logits->data_ptr[i * logits->strides[0] + j * logits->strides[1]] : max;
-		}
-		for (size_t j = 0; j < n_classes; j++) {
-			sum += expf(logits->data_ptr[i * logits->strides[0] + j * logits->strides[1]] - max);
-		}
-		log_sum_exp = logf(sum);
-		if (probabilities_saved) {
-			for (size_t j = 0; j < n_classes; j++) {
-				probabilities_saved->data_ptr[i * probabilities_saved->strides[0] + j * probabilities_saved->strides[1]] = expf(logits->data_ptr[i * logits->strides[0] + j * logits->strides[1]] - max) / sum;
-			}
-		}
-		// loss per row = −(z[label] − max − log_sum_exp) - this happens because it's one-hot or hard label format
-		loss += -((double)logits->data_ptr[i * logits->strides[0] + labels[i] * logits->strides[1]] - (double)max - (double)log_sum_exp);
-	}
-	loss_out->data_ptr[0] = loss / (float)n_labels;
-	return TENSOR_OK;
-}
-
-// this assumes the mean reduction from it's respective forward function
-enum tensor_status tensor_softmax_cross_entropy_hard_raw_labels_backward_add_to(const struct tensor *probabilities_saved, const size_t n_labels, const size_t n_classes, const size_t *labels, const struct tensor *grad_out, struct tensor *grad_in) {
-	CHECK_OR_RETURN_STATUS(probabilities_saved != NULL, TENSOR_ERR_ARGUMENT, "tensor with saved probabilities set to NULL");
-	CHECK_OR_RETURN_STATUS(n_labels > 0, TENSOR_ERR_ARGUMENT, "number of labels set zero");
-	CHECK_OR_RETURN_STATUS(n_classes > 0, TENSOR_ERR_ARGUMENT, "number of classes set zero");
-	CHECK_OR_RETURN_STATUS(labels != NULL, TENSOR_ERR_ARGUMENT, "tensor with saved target values set to NULL");
-	CHECK_OR_RETURN_STATUS(grad_out != NULL, TENSOR_ERR_ARGUMENT, "tensor with gradients of the output set to NULL");
-	CHECK_OR_RETURN_STATUS(grad_in != NULL, TENSOR_ERR_ARGUMENT, "tensor with gradients of the input set to NULL");
-	CHECK_OR_RETURN_STATUS(grad_out->ndims == 2 && grad_out->dims[0] == 1 && grad_out->dims[1] == 1, TENSOR_ERR_SHAPE, "tensor with gradients of the output must be a tensor with shape [1, 1]");
-
-	for (size_t i = 0; i < grad_in->ndims; i++) {
-		CHECK_OR_RETURN_STATUS(grad_in->strides[i] != 0, TENSOR_ERR_LAYOUT, "tensor to write the gradient of the inputs is an expanded view, cannot write to a view");
-	}
-	CHECK_OR_RETURN_STATUS(probabilities_saved->ndims == 2 && probabilities_saved->dims[0] == n_labels && probabilities_saved->dims[1] == n_classes, TENSOR_ERR_SHAPE, "tensor with the saved probabilities should have 2 dims and dim[0] must be the number of label: %zu and the dim[1] should be equal to the number of classes: %zu", n_labels, n_classes);
-	CHECK_OR_RETURN_STATUS(grad_in->ndims == 2 && grad_in->dims[0] == n_labels && grad_in->dims[1] == n_classes, TENSOR_ERR_SHAPE, "tensor to record the gradients of the input should have 2 dims and dim[0] must be the number of label: %zu and the dim[1] should be equal to the number of classes: %zu", n_labels, n_classes);
-
-	for (size_t i = 0; i < n_labels; i++) {
-		CHECK_OR_RETURN_STATUS(labels[i] < n_classes, TENSOR_ERR_ARGUMENT, "each label must belong to a class, label at %zu is expected to be less than %zu, got %zu", i, n_classes, labels[i]);
-	}
-
-	float scale = grad_out->data_ptr[0] / (float)n_labels;
-	for (size_t i = 0; i < n_labels; i++) {
-		for (size_t j = 0; j < n_classes; j++) {
-			grad_in->data_ptr[i * grad_in->strides[0] + j * grad_in->strides[1]] += scale * (probabilities_saved->data_ptr[i * probabilities_saved->strides[0] + j * probabilities_saved->strides[1]] - (j == labels[i] ? 1.0f : 0.0f));
-		}
-	}
-	return TENSOR_OK;
-}
+#define SOFTMAX_CE_SOFT_LOOP(TYPE, ACCUMULATOR)                                                                                                                                                                                                                                                                                                                                                                                                                                                                    \
+	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *logits_data_ = (const TYPE *)logits->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                 \
+		const TYPE *targets_data_ = (const TYPE *)targets->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+		TYPE *loss_data_ = (TYPE *)loss_out->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                             \
+		TYPE *probabilities_data_ = (probabilities_saved != NULL) ? (TYPE *)probabilities_saved->data_ptr : NULL;                                                                                                                                                                                                                                                                                                                                                                                                  \
+		const size_t column_stride_ = logits->strides[1];                                                                                                                                                                                                                                                                                                                                                                                                                                                          \
+		ACCUMULATOR loss_ = 0;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+		for (size_t i_ = 0; i_ < n_labels; i_++) {                                                                                                                                                                                                                                                                                                                                                                                                                                                                 \
+			const TYPE *row_ = logits_data_ + i_ * logits->strides[0];                                                                                                                                                                                                                                                                                                                                                                                                                                             \
+			const TYPE *target_row_ = targets_data_ + i_ * targets->strides[0];                                                                                                                                                                                                                                                                                                                                                                                                                                    \
+			TYPE max_ = row_[0];                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+			for (size_t j_ = 1; j_ < n_classes; j_++) {                                                                                                                                                                                                                                                                                                                                                                                                                                                            \
+				if (row_[j_ * column_stride_] > max_) {                                                                                                                                                                                                                                                                                                                                                                                                                                                            \
+					max_ = row_[j_ * column_stride_];                                                                                                                                                                                                                                                                                                                                                                                                                                                              \
+				}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  \
+			}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      \
+			TYPE sum_ = 0;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         \
+			for (size_t j_ = 0; j_ < n_classes; j_++) {                                                                                                                                                                                                                                                                                                                                                                                                                                                            \
+				sum_ += exp(row_[j_ * column_stride_] - max_);                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+			}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      \
+			const TYPE log_sum_exp_ = log(sum_);                                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+			if (probabilities_data_ != NULL) {                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+				TYPE *probabilities_row_ = probabilities_data_ + i_ * probabilities_saved->strides[0];                                                                                                                                                                                                                                                                                                                                                                                                             \
+				for (size_t j_ = 0; j_ < n_classes; j_++) {                                                                                                                                                                                                                                                                                                                                                                                                                                                        \
+					probabilities_row_[j_ * probabilities_saved->strides[1]] = exp(row_[j_ * column_stride_] - max_) / sum_;                                                                                                                                                                                                                                                                                                                                                                                       \
+				}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  \
+			}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      \
+			/* loss for one row = -sum_j t[j] * (z[j] - max - log_sum_exp) */                                                                                                                                                                                                                                                                                                                                                                                                                                      \
+			for (size_t j_ = 0; j_ < n_classes; j_++) {                                                                                                                                                                                                                                                                                                                                                                                                                                                            \
+				const ACCUMULATOR log_probability_ = (ACCUMULATOR)row_[j_ * column_stride_] - (ACCUMULATOR)max_ - (ACCUMULATOR)log_sum_exp_;                                                                                                                                                                                                                                                                                                                                                                       \
+				loss_ += -(ACCUMULATOR)target_row_[j_ * targets->strides[1]] * log_probability_;                                                                                                                                                                                                                                                                                                                                                                                                                   \
+			}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      \
+		}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          \
+		loss_data_[0] = (TYPE)(loss_ / (ACCUMULATOR)n_labels);                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+	} while (0)
 
 // this accepts soft labels - [N, C] tensor - N -> number of labels, and C -> number of classes
 // assumes the class axis in 1 - if not use tensor_permutation and tensor_clone to make a new contiguous tensor
 // so the intended shape of the logit tensor is 2D
 // only provided reduction is the mean reduction method no other option to change it is given here
+// targets: [N, C] rows of probabilities, logits: [N, C], loss_out: [1, 1], probabilities_saved: [N, C] or NULL
 enum tensor_status tensor_softmax_cross_entropy_soft_labels(const struct tensor *logits, const struct tensor *targets, struct tensor *loss_out, struct tensor *probabilities_saved) {
-	CHECK_OR_RETURN_STATUS(logits != NULL, TENSOR_ERR_ARGUMENT, "tensor with logit inputs set to NULL");
-	CHECK_OR_RETURN_STATUS(targets != NULL, TENSOR_ERR_ARGUMENT, "tensor with target values set to NULL");
+	CHECK_OR_RETURN_STATUS(logits != NULL, TENSOR_ERR_ARGUMENT, "logits tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(targets != NULL, TENSOR_ERR_ARGUMENT, "targets tensor set to NULL");
 	CHECK_OR_RETURN_STATUS(loss_out != NULL, TENSOR_ERR_ARGUMENT, "loss output tensor set to NULL");
-	CHECK_OR_RETURN_STATUS(targets->ndims == 2, TENSOR_ERR_SHAPE, "tensor with target soft distributions must be a 2D tensor");
-	CHECK_OR_RETURN_STATUS(loss_out->ndims == 2 && loss_out->dims[0] == 1 && loss_out->dims[1] == 1, TENSOR_ERR_SHAPE, "loss output tensor should be a [1, 1] tensor");
-	CHECK_OR_RETURN_STATUS(logits->ndims == 2 && logits->dims[0] == targets->dims[0] && logits->dims[1] == targets->dims[1], TENSOR_ERR_SHAPE, "logits tensor should have 2 dims and dim[0] must be the number of label: %zu and the dim[1] should be equal to the number of classes: %zu", targets->dims[0], targets->dims[1]);
+	CHECK_OR_RETURN_STATUS(tensor_data_type_is_floating(logits->dtype), TENSOR_ERR_DTYPE, "logits must have a floating type, got %d", (int)logits->dtype);
+	CHECK_OR_RETURN_STATUS(targets->dtype == logits->dtype && loss_out->dtype == logits->dtype, TENSOR_ERR_DTYPE, "targets and loss output must have the same type as the logits");
+	CHECK_OR_RETURN_STATUS(logits->ndims == 2, TENSOR_ERR_SHAPE, "logits must be [N, C], got %zu dims", logits->ndims);
+
+	const size_t n_labels = logits->dims[0];
+	const size_t n_classes = logits->dims[1];
+
+	CHECK_OR_RETURN_STATUS(targets->ndims == 2 && targets->dims[0] == n_labels && targets->dims[1] == n_classes, TENSOR_ERR_SHAPE, "targets must be [%zu, %zu]", n_labels, n_classes);
+	CHECK_OR_RETURN_STATUS(loss_out->ndims == 2 && loss_out->dims[0] == 1 && loss_out->dims[1] == 1, TENSOR_ERR_SHAPE, "loss output must be [1, 1]");
 	if (probabilities_saved != NULL) {
-		for (size_t i = 0; i < probabilities_saved->ndims; i++) {
-			CHECK_OR_RETURN_STATUS(probabilities_saved->strides[i] != 0, TENSOR_ERR_LAYOUT, "tensor probabilities_saved is an expanded view, cannot write to a view");
-		}
-		CHECK_OR_RETURN_STATUS(probabilities_saved->ndims == 2 && probabilities_saved->dims[0] == targets->dims[0] && probabilities_saved->dims[1] == targets->dims[1], TENSOR_ERR_SHAPE, "to save the probabilities, probabilities_saved tensor should have 2 dims and dim[0] must be the number of label: %zu and the dim[1] should be equal to the number of classes: %zu", targets->dims[0], targets->dims[1]);
+		CHECK_OR_RETURN_STATUS(probabilities_saved->dtype == logits->dtype, TENSOR_ERR_DTYPE, "probabilities_saved must have the same type as the logits");
+		CHECK_OR_RETURN_STATUS(probabilities_saved->ndims == 2 && probabilities_saved->dims[0] == n_labels && probabilities_saved->dims[1] == n_classes, TENSOR_ERR_SHAPE, "probabilities_saved must be [%zu, %zu]", n_labels, n_classes);
+		CHECK_OR_RETURN_STATUS(probabilities_saved->strides[0] != 0 && probabilities_saved->strides[1] != 0, TENSOR_ERR_LAYOUT, "probabilities_saved is an expanded view, cannot write to it");
 	}
 
-	// check target probabilities per row adding to one
-	size_t n_labels = targets->dims[0];
-	size_t n_classes = targets->dims[1];
-	for (size_t i = 0; i < n_labels; i++) {
-		float sum = 0.0f;
-		for (size_t j = 0; j < n_classes; j++) {
-			CHECK_OR_RETURN_STATUS(targets->data_ptr[i * targets->strides[0] + j * targets->strides[1]] >= 0.0f, TENSOR_ERR_ARGUMENT, "targets tensor probabilities cannot be negative values, row %zu column %zu value is %f", i, j, targets->data_ptr[i * targets->strides[0] + j * targets->strides[1]]);
-			sum += targets->data_ptr[i * targets->strides[0] + j * targets->strides[1]];
-		}
-		CHECK_OR_RETURN_STATUS(fabsf(sum - 1.0f) <= 1e-4f, TENSOR_ERR_ARGUMENT, "targets tensor row %zu sums to %g, expected 1 (within 1e-4)", i, sum);
+	switch (logits->dtype) {
+	case DATA_TYPE_FLOAT32:
+		SOFT_TARGETS_VALIDATE(float, double);
+		SOFTMAX_CE_SOFT_LOOP(float, double);
+		break;
+	default:
+		SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_DTYPE, "softmax cross-entropy needs a floating type, got %d", (int)logits->dtype);
 	}
-
-	double log_loss = 0.0;
-	for (size_t i = 0; i < n_labels; i++) {
-		float sum = 0.0f;
-		float log_sum_exp = 0.0f;
-		float max = logits->data_ptr[i * logits->strides[0] + 0 * logits->strides[1]];
-		for (size_t j = 1; j < n_classes; j++) {
-			max = logits->data_ptr[i * logits->strides[0] + j * logits->strides[1]] > max ? logits->data_ptr[i * logits->strides[0] + j * logits->strides[1]] : max;
-		}
-		for (size_t j = 0; j < n_classes; j++) {
-			sum += expf(logits->data_ptr[i * logits->strides[0] + j * logits->strides[1]] - max);
-		}
-		log_sum_exp = logf(sum);
-		if (probabilities_saved) {
-			for (size_t j = 0; j < n_classes; j++) {
-				probabilities_saved->data_ptr[i * probabilities_saved->strides[0] + j * probabilities_saved->strides[1]] = expf(logits->data_ptr[i * logits->strides[0] + j * logits->strides[1]] - max) / sum;
-			}
-		}
-		for (size_t j = 0; j < n_classes; j++) {
-			log_loss += -((targets->data_ptr[i * targets->strides[0] + j * targets->strides[1]]) * ((logits->data_ptr[i * logits->strides[0] + j * logits->strides[1]] - max) - log_sum_exp));
-		}
-	}
-	loss_out->data_ptr[0] = log_loss / (float)n_labels;
 	return TENSOR_OK;
 }
+
+#undef SOFTMAX_CE_SOFT_LOOP
+
+#define SOFTMAX_CE_SOFT_BACKWARD_LOOP(TYPE)                                                                                                                                                                                                                                                                                                                                                                                                                                                                        \
+	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *probabilities_data_ = (const TYPE *)probabilities_saved->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                             \
+		const TYPE *targets_data_ = (const TYPE *)targets->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+		const TYPE *grad_out_data_ = (const TYPE *)grad_out->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                             \
+		TYPE *grad_in_data_ = (TYPE *)grad_in->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		/* grad_in += grad_out * (p - t) / N */                                                                                                                                                                                                                                                                                                                                                                                                                                                                    \
+		const TYPE scale_ = grad_out_data_[0] / (TYPE)n_labels;                                                                                                                                                                                                                                                                                                                                                                                                                                                    \
+		for (size_t i_ = 0; i_ < n_labels; i_++) {                                                                                                                                                                                                                                                                                                                                                                                                                                                                 \
+			const TYPE *probabilities_row_ = probabilities_data_ + i_ * probabilities_saved->strides[0];                                                                                                                                                                                                                                                                                                                                                                                                           \
+			const TYPE *target_row_ = targets_data_ + i_ * targets->strides[0];                                                                                                                                                                                                                                                                                                                                                                                                                                    \
+			TYPE *grad_row_ = grad_in_data_ + i_ * grad_in->strides[0];                                                                                                                                                                                                                                                                                                                                                                                                                                            \
+			for (size_t j_ = 0; j_ < n_classes; j_++) {                                                                                                                                                                                                                                                                                                                                                                                                                                                            \
+				grad_row_[j_ * grad_in->strides[1]] += scale_ * (probabilities_row_[j_ * probabilities_saved->strides[1]] - target_row_[j_ * targets->strides[1]]);                                                                                                                                                                                                                                                                                                                                                \
+			}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      \
+		}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          \
+	} while (0)
 
 // this assumes the normalized probabilities, and mean reduction from it's respective forward function
 enum tensor_status tensor_softmax_cross_entropy_soft_labels_backward_add_to(const struct tensor *probabilities_saved, const struct tensor *targets, const struct tensor *grad_out, struct tensor *grad_in) {
-	CHECK_OR_RETURN_STATUS(probabilities_saved != NULL, TENSOR_ERR_ARGUMENT, "tensor with saved probabilities set to NULL");
-	CHECK_OR_RETURN_STATUS(targets != NULL, TENSOR_ERR_ARGUMENT, "tensor with saved target values set to NULL");
-	CHECK_OR_RETURN_STATUS(grad_out != NULL, TENSOR_ERR_ARGUMENT, "tensor with gradients of the output set to NULL");
-	CHECK_OR_RETURN_STATUS(grad_in != NULL, TENSOR_ERR_ARGUMENT, "tensor with gradients of the input set to NULL");
-	CHECK_OR_RETURN_STATUS(targets->ndims == 2, TENSOR_ERR_SHAPE, "tensor with target soft distributions must be a 2D tensor");
-	CHECK_OR_RETURN_STATUS(grad_out->ndims == 2 && grad_out->dims[0] == 1 && grad_out->dims[1] == 1, TENSOR_ERR_SHAPE, "tensor with gradients of the output must be a tensor with shape [1, 1]");
+	CHECK_OR_RETURN_STATUS(probabilities_saved != NULL, TENSOR_ERR_ARGUMENT, "saved probabilities set to NULL");
+	CHECK_OR_RETURN_STATUS(targets != NULL, TENSOR_ERR_ARGUMENT, "targets tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(grad_out != NULL, TENSOR_ERR_ARGUMENT, "gradient of the output set to NULL");
+	CHECK_OR_RETURN_STATUS(grad_in != NULL, TENSOR_ERR_ARGUMENT, "gradient of the input set to NULL");
+	CHECK_OR_RETURN_STATUS(tensor_data_type_is_floating(probabilities_saved->dtype), TENSOR_ERR_DTYPE, "saved probabilities must have a floating type, got %d", (int)probabilities_saved->dtype);
+	CHECK_OR_RETURN_STATUS(targets->dtype == probabilities_saved->dtype && grad_out->dtype == probabilities_saved->dtype && grad_in->dtype == probabilities_saved->dtype, TENSOR_ERR_DTYPE, "targets and both gradients must have the same type as the saved probabilities");
+	CHECK_OR_RETURN_STATUS(probabilities_saved->ndims == 2, TENSOR_ERR_SHAPE, "saved probabilities must be [N, C], got %zu dims", probabilities_saved->ndims);
 
-	for (size_t i = 0; i < grad_in->ndims; i++) {
-		CHECK_OR_RETURN_STATUS(grad_in->strides[i] != 0, TENSOR_ERR_LAYOUT, "tensor to write the gradient of the inputs is an expanded view, cannot write to a view");
-	}
-	CHECK_OR_RETURN_STATUS(probabilities_saved->ndims == 2 && probabilities_saved->dims[0] == targets->dims[0] && probabilities_saved->dims[1] == targets->dims[1], TENSOR_ERR_SHAPE, "tensor with the saved probabilities should have 2 dims and dim[0] must be the number of label: %zu and the dim[1] should be equal to the number of classes: %zu", targets->dims[0], targets->dims[1]);
-	CHECK_OR_RETURN_STATUS(grad_in->ndims == 2 && grad_in->dims[0] == targets->dims[0] && grad_in->dims[1] == targets->dims[1], TENSOR_ERR_SHAPE, "tensor to record the gradients of the input should have 2 dims and dim[0] must be the number of label: %zu and the dim[1] should be equal to the number of classes: %zu", targets->dims[0], targets->dims[1]);
+	const size_t n_labels = probabilities_saved->dims[0];
+	const size_t n_classes = probabilities_saved->dims[1];
 
-	size_t n_labels = targets->dims[0];
-	size_t n_classes = targets->dims[1];
-	for (size_t i = 0; i < n_labels; i++) {
-		float sum = 0.0f;
-		for (size_t j = 0; j < n_classes; j++) {
-			CHECK_OR_RETURN_STATUS(targets->data_ptr[i * targets->strides[0] + j * targets->strides[1]] >= 0.0f, TENSOR_ERR_ARGUMENT, "targets tensor probabilities cannot be negative values, row %zu column %zu value is %f", i, j, targets->data_ptr[i * targets->strides[0] + j * targets->strides[1]]);
-			sum += targets->data_ptr[i * targets->strides[0] + j * targets->strides[1]];
-		}
-		CHECK_OR_RETURN_STATUS(fabsf(sum - 1.0f) <= 1e-4f, TENSOR_ERR_ARGUMENT, "targets tensor row %zu sums to %g, expected 1 (within 1e-4)", i, sum);
-	}
+	CHECK_OR_RETURN_STATUS(targets->ndims == 2 && targets->dims[0] == n_labels && targets->dims[1] == n_classes, TENSOR_ERR_SHAPE, "targets must be [%zu, %zu]", n_labels, n_classes);
+	CHECK_OR_RETURN_STATUS(grad_out->ndims == 2 && grad_out->dims[0] == 1 && grad_out->dims[1] == 1, TENSOR_ERR_SHAPE, "gradient of the output must be [1, 1]");
+	CHECK_OR_RETURN_STATUS(grad_in->ndims == 2 && grad_in->dims[0] == n_labels && grad_in->dims[1] == n_classes, TENSOR_ERR_SHAPE, "gradient of the input must be [%zu, %zu]", n_labels, n_classes);
+	CHECK_OR_RETURN_STATUS(grad_in->strides[0] != 0 && grad_in->strides[1] != 0, TENSOR_ERR_LAYOUT, "gradient of the input is an expanded view, cannot write to it");
 
-	float scale = grad_out->data_ptr[0] / (float)n_labels;
-	for (size_t i = 0; i < n_labels; i++) {
-		for (size_t j = 0; j < n_classes; j++) {
-			grad_in->data_ptr[i * grad_in->strides[0] + j * grad_in->strides[1]] += scale * (probabilities_saved->data_ptr[i * probabilities_saved->strides[0] + j * probabilities_saved->strides[1]] - targets->data_ptr[i * targets->strides[0] + j * targets->strides[1]]);
-		}
+	switch (probabilities_saved->dtype) {
+	case DATA_TYPE_FLOAT32:
+		SOFT_TARGETS_VALIDATE(float, double); /* checks first: returns before anything is written */
+		SOFTMAX_CE_SOFT_BACKWARD_LOOP(float);
+		break;
+	default:
+		SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_DTYPE, "softmax cross-entropy backward needs a floating type, got %d", (int)probabilities_saved->dtype);
 	}
 	return TENSOR_OK;
 }
 
-// labels must be in the range [0, n_classes)
-enum tensor_status tensor_one_hot_encode(const size_t *labels, const size_t n_labels, const size_t n_classes, struct tensor *out) {
+#undef SOFTMAX_CE_SOFT_BACKWARD_LOOP
+#undef SOFT_TARGETS_VALIDATE
+
+#define ONE_HOT_LOOP(TYPE)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         \
+	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const int64_t *labels_data_ = (const int64_t *)labels->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		TYPE *out_data_ = (TYPE *)out->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+		for (size_t i_ = 0; i_ < n_labels; i_++) {                                                                                                                                                                                                                                                                                                                                                                                                                                                                 \
+			const size_t label_ = (size_t)labels_data_[i_ * labels->strides[0]];                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+			TYPE *out_row_ = out_data_ + i_ * out->strides[0];                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+			for (size_t j_ = 0; j_ < n_classes; j_++) {                                                                                                                                                                                                                                                                                                                                                                                                                                                            \
+				out_row_[j_ * out->strides[1]] = (j_ == label_) ? (TYPE)1 : (TYPE)0;                                                                                                                                                                                                                                                                                                                                                                                                                               \
+			}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      \
+		}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          \
+	} while (0)
+
+// labels: int64 [N, 1], out: a floating [N, C] tensor, which receives 1 at each row's label and 0 elsewhere
+enum tensor_status tensor_one_hot_encode(const struct tensor *labels, struct tensor *out) {
 	CHECK_OR_RETURN_STATUS(labels != NULL, TENSOR_ERR_ARGUMENT, "labels set to NULL");
 	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "output tensor set to NULL");
-	CHECK_OR_RETURN_STATUS(n_labels > 0, TENSOR_ERR_ARGUMENT, "number of labels set zero");
-	CHECK_OR_RETURN_STATUS(n_classes > 0, TENSOR_ERR_ARGUMENT, "number of classes set zero");
-	for (size_t i = out->ndims; i-- > 0;) {
-		CHECK_OR_RETURN_STATUS(out->strides[i] != 0, TENSOR_ERR_LAYOUT, "output tensor is an expanded view, cannot write to an expanded view");
-	}
-	CHECK_OR_RETURN_STATUS(out->ndims == 2 && out->dims[0] == n_labels && out->dims[1] == n_classes, TENSOR_ERR_SHAPE, "output must be [%zu, %zu]", n_labels, n_classes);
+	CHECK_OR_RETURN_STATUS(labels->dtype == DATA_TYPE_INT64, TENSOR_ERR_DTYPE, "labels must be int64, got %d", (int)labels->dtype);
+	CHECK_OR_RETURN_STATUS(tensor_data_type_is_floating(out->dtype), TENSOR_ERR_DTYPE, "output must have a floating type, got %d", (int)out->dtype);
+	CHECK_OR_RETURN_STATUS(out->ndims == 2, TENSOR_ERR_SHAPE, "output must be [N, C], got %zu dims", out->ndims);
 
+	const size_t n_labels = out->dims[0];
+	const size_t n_classes = out->dims[1];
+
+	CHECK_OR_RETURN_STATUS(labels->ndims == 2 && labels->dims[0] == n_labels && labels->dims[1] == 1, TENSOR_ERR_SHAPE, "labels must be [%zu, 1]", n_labels);
+	CHECK_OR_RETURN_STATUS(out->strides[0] != 0 && out->strides[1] != 0, TENSOR_ERR_LAYOUT, "output is an expanded view, cannot write to it");
+
+	const int64_t *labels_data = (const int64_t *)labels->data_ptr;
 	for (size_t i = 0; i < n_labels; i++) {
-		CHECK_OR_RETURN_STATUS(labels[i] < n_classes, TENSOR_ERR_ARGUMENT, "label %zu is %zu, must be in [0, %zu)", i, labels[i], n_classes);
+		const int64_t label = labels_data[i * labels->strides[0]];
+		CHECK_OR_RETURN_STATUS(label >= 0 && (uint64_t)label < n_classes, TENSOR_ERR_ARGUMENT, "label %zu is %lld, must be in [0, %zu)", i, (long long)label, n_classes);
 	}
 
-	enum tensor_status s = tensor_fill_in_place(out, 0.0f);
-	if (s != TENSOR_OK) {
-		return s;
-	}
-	for (size_t i = 0; i < n_labels; i++) {
-		out->data_ptr[i * out->strides[out->ndims - 2] + labels[i] * out->strides[out->ndims - 1]] = 1.0f;
+	switch (out->dtype) {
+	case DATA_TYPE_FLOAT32:
+		ONE_HOT_LOOP(float);
+		break;
+	default:
+		SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_DTYPE, "one-hot output needs a floating type, got %d", (int)out->dtype);
 	}
 	return TENSOR_OK;
 }
 
-enum tensor_status tensor_argmax_along_axis(const struct tensor *src, size_t axis, struct tensor_indices *out) {
-	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor is set to NULL");
-	CHECK_OR_RETURN_STATUS(src->ndims > axis, TENSOR_ERR_ARGUMENT, "axis index cannot be greater than the number of dimensions in the source tensor, axis: %zu, dimensions: %zu", axis, src->ndims);
-	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "tensor indices output set to NULL");
-	CHECK_OR_RETURN_STATUS(out->ndims == src->ndims, TENSOR_ERR_SHAPE, "number of dimensions in the tensor indices output and the source tensor must be equal, source: %zu, indices out: %zu", src->ndims, out->ndims);
-	CHECK_OR_RETURN_STATUS(out->dims[axis] == 1, TENSOR_ERR_SHAPE, "axis dimension on the indices out should be 1, got %zu", out->dims[axis]);
+#undef ONE_HOT_LOOP
 
+#define ARGMAX_ALONG_AXIS_LOOP(TYPE)                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *src_data_ = (const TYPE *)src->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+		int64_t *out_data_ = (int64_t *)out->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                             \
+		size_t idx_[MAX_DIMS] = {0};                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+		do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+			const size_t start_ = index_to_offset(src->ndims, src->strides, idx_);                                                                                                                                                                                                                                                                                                                                                                                                                                 \
+			TYPE max_value_ = src_data_[start_];                                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+			size_t max_index_ = 0;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 \
+			for (size_t i_ = 1; i_ < src->dims[axis]; i_++) {                                                                                                                                                                                                                                                                                                                                                                                                                                                      \
+				const TYPE value_ = src_data_[start_ + i_ * src->strides[axis]];                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+				if (value_ > max_value_) { /* strictly greater, the first occurrence wins ties */                                                                                                                                                                                                                                                                                                                                                                                                                  \
+					max_value_ = value_;                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+					max_index_ = i_;                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+				}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  \
+			}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      \
+			out_data_[index_to_offset(out->ndims, out->strides, idx_)] = (int64_t)max_index_;                                                                                                                                                                                                                                                                                                                                                                                                                      \
+		} while (index_advance(src->ndims, line_dims, idx_));                                                                                                                                                                                                                                                                                                                                                                                                                                                      \
+	} while (0)
+
+// out -> int64, the same shape as src but with size 1 along `axis`, holds each line's position of its maximum
+enum tensor_status tensor_argmax_along_axis(const struct tensor *src, size_t axis, struct tensor *out) {
+	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "output tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(out->dtype == DATA_TYPE_INT64, TENSOR_ERR_DTYPE, "output must be int64, got %d", (int)out->dtype);
+	CHECK_OR_RETURN_STATUS(axis < src->ndims, TENSOR_ERR_ARGUMENT, "axis %zu is out of range for %zu dims", axis, src->ndims);
+	CHECK_OR_RETURN_STATUS(out->ndims == src->ndims, TENSOR_ERR_SHAPE, "output has %zu dims, source has %zu", out->ndims, src->ndims);
 	for (size_t i = 0; i < src->ndims; i++) {
-		if (i != axis) {
-			CHECK_OR_RETURN_STATUS(out->dims[i] == src->dims[i], TENSOR_ERR_SHAPE, "non-axis dimension values in source tensor and indices output don't match at: %zu, source: %zu, indices out: %zu", i, src->dims[i], out->dims[i]);
-		}
+		const size_t expected = (i == axis) ? 1 : src->dims[i];
+		CHECK_OR_RETURN_STATUS(out->dims[i] == expected, TENSOR_ERR_SHAPE, "output dimension %zu is %zu, expected %zu", i, out->dims[i], expected);
+		CHECK_OR_RETURN_STATUS(out->strides[i] != 0, TENSOR_ERR_LAYOUT, "output is an expanded view, cannot write to it");
 	}
 
+	/* visit the start of every line, the source's shape, set the dim of that axis to 1, so the operation assumes there is only one dimension there */
 	size_t line_dims[MAX_DIMS] = {0};
-	memcpy(line_dims, src->dims, sizeof(size_t) * src->ndims);
+	memcpy(line_dims, src->dims, src->ndims * sizeof(size_t));
 	line_dims[axis] = 1;
 
-	size_t idx[MAX_DIMS] = {0};
-	size_t line_number = 0;
-	do {
-		size_t start = index_to_offset(src->ndims, src->strides, idx);
-		float max_value = src->data_ptr[start];
-		size_t max_index = 0;
-		for (size_t i = 1; i < src->dims[axis]; i++) {
-			float current_value = src->data_ptr[start + i * src->strides[axis]];
-			if (current_value > max_value) {
-				max_value = current_value;
-				max_index = i;
-			}
-		}
-		out->data_ptr[line_number++] = max_index;
-	} while (index_advance(src->ndims, line_dims, idx));
-
+	switch (src->dtype) {
+	case DATA_TYPE_FLOAT32:
+		ARGMAX_ALONG_AXIS_LOOP(float);
+		break;
+	case DATA_TYPE_INT64:
+		ARGMAX_ALONG_AXIS_LOOP(int64_t);
+		break;
+	default:
+		SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_DTYPE, "argmax does not support data type %d", (int)src->dtype);
+	}
 	return TENSOR_OK;
 }
 
+#undef ARGMAX_ALONG_AXIS_LOOP
+
+#define ARGMAX_GLOBAL_LOOP(TYPE)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *src_data_ = (const TYPE *)src->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+		size_t idx_[MAX_DIMS] = {0};                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+		size_t position_ = 0;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      \
+		size_t max_position_ = 0;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  \
+		TYPE max_value_ = src_data_[0]; /* data_ptr points at the tensor's first element */                                                                                                                                                                                                                                                                                                                                                                                                                        \
+		do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+			const TYPE value_ = src_data_[index_to_offset(src->ndims, src->strides, idx_)];                                                                                                                                                                                                                                                                                                                                                                                                                        \
+			if (value_ > max_value_) { /* strictly greater: the first occurrence wins ties */                                                                                                                                                                                                                                                                                                                                                                                                                      \
+				max_value_ = value_;                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+				max_position_ = position_;                                                                                                                                                                                                                                                                                                                                                                                                                                                                         \
+			}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      \
+			position_++;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		} while (index_advance(src->ndims, src->dims, idx_));                                                                                                                                                                                                                                                                                                                                                                                                                                                      \
+		*index_out = max_position_;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                \
+	} while (0)
+
+// the position of the largest element, counted as if the tensor were flattened in row-major order
 enum tensor_status tensor_argmax_global(const struct tensor *src, size_t *index_out) {
-	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor is set to NULL");
+	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
 	CHECK_OR_RETURN_STATUS(index_out != NULL, TENSOR_ERR_ARGUMENT, "index output set to NULL");
 
-	size_t idx[MAX_DIMS] = {0};
-	size_t position = 0;
-	size_t max_position = 0;
-	float max_value = src->data_ptr[0];
-	do {
-		float value = src->data_ptr[index_to_offset(src->ndims, src->strides, idx)];
-		if (value > max_value) {
-			max_value = value;
-			max_position = position;
-		}
-		position++;
-	} while (index_advance(src->ndims, src->dims, idx));
-	*index_out = max_position;
+	switch (src->dtype) {
+	case DATA_TYPE_FLOAT32:
+		ARGMAX_GLOBAL_LOOP(float);
+		break;
+	case DATA_TYPE_INT64:
+		ARGMAX_GLOBAL_LOOP(int64_t);
+		break;
+	default:
+		SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_DTYPE, "argmax does not support data type %d", (int)src->dtype);
+	}
 	return TENSOR_OK;
 }
 
-enum tensor_status tensor_sgd_update(const struct tensor *grad, float learning_rate, struct tensor *param) {
-	CHECK_OR_RETURN_STATUS(param != NULL, TENSOR_ERR_ARGUMENT, "parameter tensor is set to NULL");
-	CHECK_OR_RETURN_STATUS(grad != NULL, TENSOR_ERR_ARGUMENT, "gradient tensor set to NULL");
-	CHECK_OR_RETURN_STATUS(param->ndims == grad->ndims, TENSOR_ERR_SHAPE, "gradient tensor and parameter tensor have different dimensions, parameters: %zu, gradients: %zu", param->ndims, grad->ndims);
-	CHECK_OR_RETURN_STATUS(isfinite(learning_rate) && learning_rate > 0.0f, TENSOR_ERR_ARGUMENT, "learning rate must be positve and finite value");
+#undef ARGMAX_GLOBAL_LOOP
 
+#define SGD_UPDATE_LOOP(TYPE)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      \
+	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *grad_data_ = (const TYPE *)grad->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+		TYPE *param_data_ = (TYPE *)param->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+		const TYPE learning_rate_ = (TYPE)learning_rate;                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		size_t idx_[MAX_DIMS] = {0};                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+		do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+			param_data_[index_to_offset(param->ndims, param->strides, idx_)] -= learning_rate_ * grad_data_[index_to_offset(grad->ndims, grad->strides, idx_)];                                                                                                                                                                                                                                                                                                                                                    \
+		} while (index_advance(param->ndims, param->dims, idx_));                                                                                                                                                                                                                                                                                                                                                                                                                                                  \
+	} while (0)
+
+// param -= learning_rate * grad, in place
+enum tensor_status tensor_sgd_update(const struct tensor *grad, float learning_rate, struct tensor *param) {
+	CHECK_OR_RETURN_STATUS(grad != NULL, TENSOR_ERR_ARGUMENT, "gradient tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(param != NULL, TENSOR_ERR_ARGUMENT, "parameter tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(isfinite(learning_rate) && learning_rate > 0.0f, TENSOR_ERR_ARGUMENT, "learning rate must be positive and finite, got %g", (double)learning_rate);
+	CHECK_OR_RETURN_STATUS(tensor_data_type_is_floating(param->dtype), TENSOR_ERR_DTYPE, "parameters must have a floating type, got %d", (int)param->dtype);
+	CHECK_OR_RETURN_STATUS(grad->dtype == param->dtype, TENSOR_ERR_DTYPE, "gradient and parameters must have the same type, got %d and %d", (int)grad->dtype, (int)param->dtype);
+	CHECK_OR_RETURN_STATUS(param->ndims == grad->ndims, TENSOR_ERR_SHAPE, "gradient (%zu dims) and parameters (%zu dims) differ", grad->ndims, param->ndims);
 	for (size_t i = 0; i < param->ndims; i++) {
-		CHECK_OR_RETURN_STATUS(param->strides[i] != 0, TENSOR_ERR_LAYOUT, "tensor with parameters is an expanded view, cannot write to a view");
-		CHECK_OR_RETURN_STATUS(param->dims[i] == grad->dims[i], TENSOR_ERR_SHAPE, "parameter tensor and the gradient tensor have different dimensions at axis %zu, parameters: %zu, gradients: %zu", i, param->dims[i], grad->dims[i]);
+		CHECK_OR_RETURN_STATUS(param->dims[i] == grad->dims[i], TENSOR_ERR_SHAPE, "gradient and parameters differ at dimension %zu: %zu vs %zu", i, grad->dims[i], param->dims[i]);
+		CHECK_OR_RETURN_STATUS(param->strides[i] != 0, TENSOR_ERR_LAYOUT, "parameters are an expanded view, cannot write to them");
 	}
 
-	size_t idx[MAX_DIMS] = {0};
-	do {
-		size_t param_offset = index_to_offset(param->ndims, param->strides, idx);
-		size_t grad_offset = index_to_offset(grad->ndims, grad->strides, idx);
-		param->data_ptr[param_offset] -= learning_rate * grad->data_ptr[grad_offset];
-	} while (index_advance(param->ndims, param->dims, idx));
-
+	switch (param->dtype) {
+	case DATA_TYPE_FLOAT32:
+		SGD_UPDATE_LOOP(float);
+		break;
+	default:
+		SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_DTYPE, "sgd update needs a floating type, got %d", (int)param->dtype);
+	}
 	return TENSOR_OK;
 }
+
+#undef SGD_UPDATE_LOOP
 
 /* ------------------------------------------------------------------------------------------------------------------------ */
 /* ------------------------------------------------------------------------------------------------------------------------ */
@@ -1675,6 +2148,62 @@ static void gemm_2d_kernel(
 	}
 }
 
+// clang-format off
+static void gemm_2d_kernel_f32(
+  size_t m, size_t n, size_t k, 
+  const float *a, size_t a_row_stride, size_t a_col_stride, 
+  const float *b, size_t b_row_stride, size_t b_col_stride, 
+  float *o, size_t o_row_stride, size_t o_col_stride,
+  float alpha, float beta
+) {
+	// clang-format on
+
+	// beta out the cells of the output - beta = 0 mean zeroing out
+	for (size_t i = 0; i < m; i++) {
+		for (size_t l = 0; l < k; l++) {
+			float *cell = o + i * o_row_stride + l * o_col_stride;
+			*cell = (beta == 0.0f) ? 0.0f : *cell * beta;
+		}
+	}
+
+	for (size_t i = 0; i < m; i++) {
+		for (size_t j = 0; j < n; j++) {
+			float a_value = alpha * a[i * a_row_stride + j * a_col_stride];
+			for (size_t l = 0; l < k; l++) {
+				o[i * o_row_stride + l * o_col_stride] += a_value * b[j * b_row_stride + l * b_col_stride];
+			}
+		}
+	}
+}
+
+// clang-format off
+static void gemm_2d_kernel_i64(
+  size_t m, size_t n, size_t k, 
+  const int64_t *a, size_t a_row_stride, size_t a_col_stride, 
+  const int64_t *b, size_t b_row_stride, size_t b_col_stride, 
+  int64_t *o, size_t o_row_stride, size_t o_col_stride,
+  int64_t alpha, int64_t beta
+) {
+	// clang-format on
+
+	// beta out the cells of the output - beta = 0 mean zeroing out
+	for (size_t i = 0; i < m; i++) {
+		for (size_t l = 0; l < k; l++) {
+			int64_t *cell = o + i * o_row_stride + l * o_col_stride;
+			*cell = (beta == (int64_t)0) ? (int64_t)0 : *cell * beta;
+		}
+	}
+
+	for (size_t i = 0; i < m; i++) {
+		for (size_t j = 0; j < n; j++) {
+			int64_t a_value = alpha * a[i * a_row_stride + j * a_col_stride];
+			for (size_t l = 0; l < k; l++) {
+				o[i * o_row_stride + l * o_col_stride] += a_value * b[j * b_row_stride + l * b_col_stride];
+			}
+		}
+	}
+}
+
 static bool index_advance(const size_t ndims, const size_t *dims, size_t *idx) {
 	for (size_t j = ndims; j-- > 0;) {
 		idx[j]++;
@@ -1709,7 +2238,59 @@ static bool is_tensor_contiguous(const size_t ndims, const size_t *dims, const s
 	return true;
 }
 
-/* the max and the sum of exp(x - max) over one row: everything softmax and log-sum-exp need - online softmax format */
+enum tensor_status compute_matmul_shape(const struct tensor *a, const struct tensor *b, size_t *out_ndims, size_t *out_dims) {
+	CHECK_OR_RETURN_STATUS(a != NULL, TENSOR_ERR_ARGUMENT, "input tensor 'a' set to NULL");
+	CHECK_OR_RETURN_STATUS(b != NULL, TENSOR_ERR_ARGUMENT, "input tensor 'b' set to NULL");
+	CHECK_OR_RETURN_STATUS(out_ndims != NULL, TENSOR_ERR_ARGUMENT, "input 'out_ndims' set to NULL");
+	CHECK_OR_RETURN_STATUS(out_dims != NULL, TENSOR_ERR_ARGUMENT, "input 'out_dims' set to NULL");
+	CHECK_OR_RETURN_STATUS(a->ndims >= 2, TENSOR_ERR_SHAPE, "tensor 'a' must have two or more dimensions");
+	CHECK_OR_RETURN_STATUS(b->ndims >= 2, TENSOR_ERR_SHAPE, "tensor 'b' must have two or more dimensions");
+	CHECK_OR_RETURN_STATUS(a->dims[a->ndims - 1] == b->dims[b->ndims - 2], TENSOR_ERR_SHAPE, "tensors'a' and 'b' have incompatible dimensions, inner dimensions differ: 'a' has %zu columns, 'b' has %zu rows", a->dims[a->ndims - 1], b->dims[b->ndims - 2]);
+
+	size_t resulting_ndims = 0;
+	size_t resulting_dims[MAX_DIMS] = {0};
+
+	enum tensor_status s = compute_broadcast_shape(a->ndims - 2, a->dims, b->ndims - 2, b->dims, &resulting_ndims, resulting_dims);
+	if (s != TENSOR_OK) {
+		return s;
+	}
+	resulting_ndims = resulting_ndims + 2;
+	resulting_dims[resulting_ndims - 2] = a->dims[a->ndims - 2];
+	resulting_dims[resulting_ndims - 1] = b->dims[b->ndims - 1];
+
+	memcpy(out_dims, resulting_dims, resulting_ndims * sizeof(size_t));
+	*out_ndims = resulting_ndims;
+
+	return TENSOR_OK;
+}
+
+/* writes the number 1, in the given type's format, into `out` */
+static void write_one(enum tensor_data_type dtype, unsigned char *out) {
+	switch (dtype) {
+	case DATA_TYPE_FLOAT32: {
+		float one = 1.0f;
+		memcpy(out, &one, sizeof(one)); /* 4 bytes */
+	} break;
+	case DATA_TYPE_INT64: {
+		int64_t one = 1;
+		memcpy(out, &one, sizeof(one)); /* 8 bytes */
+	} break;
+	}
+}
+
+// writes the same element (given as raw bytes) into every position of t tensor
+static void fill_with_bytes(struct tensor *t, const void *value_bytes, size_t element_size) {
+	size_t idx[MAX_DIMS] = {0};
+	do {
+		memcpy((char *)t->data_ptr + index_to_offset(t->ndims, t->strides, idx) * element_size, value_bytes, element_size);
+	} while (index_advance(t->ndims, t->dims, idx));
+}
+
+/* ------------------------------------------------------------------------------------------------------------------------ */
+/* ------------------------------------------------------------------------------------------------------------------------ */
+// kept as references since their logic is now inlined through macros
+
+/* the max and the sum of exp(x - max) over one row: everything softmax and log-sum-exp need - online softmax format - flash attention */
 static void row_softmax_statistics(const float *row, size_t length, size_t stride, float *max_out, float *sum_out) {
 	float max = row[0];
 	float sum = 1.0f;
@@ -1741,32 +2322,8 @@ static double row_soft_cross_entropy(const float *logits_row, size_t logits_stri
 	}
 	return log_loss;
 }
-
-enum tensor_status compute_matmul_shape(const struct tensor *a, const struct tensor *b, size_t *out_ndims, size_t *out_dims) {
-	CHECK_OR_RETURN_STATUS(a != NULL, TENSOR_ERR_ARGUMENT, "input tensor 'a' set to NULL");
-	CHECK_OR_RETURN_STATUS(b != NULL, TENSOR_ERR_ARGUMENT, "input tensor 'b' set to NULL");
-	CHECK_OR_RETURN_STATUS(out_ndims != NULL, TENSOR_ERR_ARGUMENT, "input 'out_ndims' set to NULL");
-	CHECK_OR_RETURN_STATUS(out_dims != NULL, TENSOR_ERR_ARGUMENT, "input 'out_dims' set to NULL");
-	CHECK_OR_RETURN_STATUS(a->ndims >= 2, TENSOR_ERR_SHAPE, "tensor 'a' must have two or more dimensions");
-	CHECK_OR_RETURN_STATUS(b->ndims >= 2, TENSOR_ERR_SHAPE, "tensor 'b' must have two or more dimensions");
-	CHECK_OR_RETURN_STATUS(a->dims[a->ndims - 1] == b->dims[b->ndims - 2], TENSOR_ERR_SHAPE, "tensors'a' and 'b' have incompatible dimensions, inner dimensions differ: 'a' has %zu columns, 'b' has %zu rows", a->dims[a->ndims - 1], b->dims[b->ndims - 2]);
-
-	size_t resulting_ndims = 0;
-	size_t resulting_dims[MAX_DIMS] = {0};
-
-	enum tensor_status s = compute_broadcast_shape(a->ndims - 2, a->dims, b->ndims - 2, b->dims, &resulting_ndims, resulting_dims);
-	if (s != TENSOR_OK) {
-		return s;
-	}
-	resulting_ndims = resulting_ndims + 2;
-	resulting_dims[resulting_ndims - 2] = a->dims[a->ndims - 2];
-	resulting_dims[resulting_ndims - 1] = b->dims[b->ndims - 1];
-
-	memcpy(out_dims, resulting_dims, resulting_ndims * sizeof(size_t));
-	*out_ndims = resulting_ndims;
-
-	return TENSOR_OK;
-}
+/* ------------------------------------------------------------------------------------------------------------------------ */
+/* ------------------------------------------------------------------------------------------------------------------------ */
 
 /* ------------------------------------------------------------------------------------------------------------------------ */
 /* ------------------------------------------------------------------------------------------------------------------------ */
@@ -1777,7 +2334,64 @@ enum tensor_status compute_matmul_shape(const struct tensor *a, const struct ten
 
 #include "test.h"
 
-/* HLP-01, HLP-02, HLP-03 */
+/* ============================== test helpers ============================== */
+
+/* a contiguous [rows, cols] float32 tensor, filled row-major from `values` (NULL leaves it uninitialized) */
+static struct tensor *make_f32(size_t rows, size_t cols, const float *values) {
+	const size_t dims[] = {rows, cols};
+	struct tensor *t = tensor_init(DATA_TYPE_FLOAT32, 2, dims);
+	if (t != NULL && values != NULL) {
+		memcpy(t->data_ptr, values, rows * cols * sizeof(float));
+	}
+	return t;
+}
+
+/* a contiguous [rows, cols] int64 tensor, filled row-major from `values` (NULL leaves it uninitialized) */
+static struct tensor *make_i64(size_t rows, size_t cols, const int64_t *values) {
+	const size_t dims[] = {rows, cols};
+	struct tensor *t = tensor_init(DATA_TYPE_INT64, 2, dims);
+	if (t != NULL && values != NULL) {
+		memcpy(t->data_ptr, values, rows * cols * sizeof(int64_t));
+	}
+	return t;
+}
+
+/* element [i][j] of a 2-D tensor, read through its strides (works for views) */
+static float at_f32(const struct tensor *t, size_t i, size_t j) { return ((const float *)t->data_ptr)[i * t->strides[0] + j * t->strides[1]]; }
+static int64_t at_i64(const struct tensor *t, size_t i, size_t j) { return ((const int64_t *)t->data_ptr)[i * t->strides[0] + j * t->strides[1]]; }
+
+/* compares a 2-D tensor (any strides) with row-major expected values */
+static void assert_f32_2d(const struct tensor *t, const float *expected, double tolerance) {
+	for (size_t i = 0; i < t->dims[0]; i++) {
+		for (size_t j = 0; j < t->dims[1]; j++) {
+			ASSERT_EQ_FLOAT(at_f32(t, i, j), expected[i * t->dims[1] + j], tolerance);
+		}
+	}
+}
+
+static void assert_i64_2d(const struct tensor *t, const int64_t *expected) {
+	for (size_t i = 0; i < t->dims[0]; i++) {
+		for (size_t j = 0; j < t->dims[1]; j++) {
+			ASSERT_TRUE(at_i64(t, i, j) == expected[i * t->dims[1] + j]);
+		}
+	}
+}
+
+/* ============================== HLP: helpers ============================== */
+
+/* HLP-01: element sizes */
+static void test_data_type_size(void) {
+	ASSERT_EQ_SIZE_T(tensor_data_type_size(DATA_TYPE_FLOAT32), sizeof(float));
+	ASSERT_EQ_SIZE_T(tensor_data_type_size(DATA_TYPE_INT64), sizeof(int64_t));
+}
+
+/* HLP-02: which types count as floating */
+static void test_data_type_is_floating(void) {
+	ASSERT_TRUE(tensor_data_type_is_floating(DATA_TYPE_FLOAT32));
+	ASSERT_FALSE(tensor_data_type_is_floating(DATA_TYPE_INT64));
+}
+
+/* HLP-03: row-major strides, in elements */
 static void test_calculate_strides(void) {
 	size_t strides[MAX_DIMS] = {0};
 
@@ -1797,18 +2411,24 @@ static void test_calculate_strides(void) {
 	ASSERT_EQ_SIZE_T_ARRAY(strides, expected_column, 2);
 }
 
-/* HLP-04 */
+/* HLP-04: element counts */
 static void test_calculate_total_elements(void) {
-	const size_t dims[] = {2, 3, 4};
 	size_t total = 0;
+
+	const size_t dims[] = {2, 3, 4};
 	ASSERT_STATUS(calculate_total_elements(3, dims, &total), TENSOR_OK);
 	ASSERT_EQ_SIZE_T(total, 24);
+
+	const size_t ones[] = {1, 1};
+	ASSERT_STATUS(calculate_total_elements(2, ones, &total), TENSOR_OK);
+	ASSERT_EQ_SIZE_T(total, 1);
 }
 
-/* HLP-05, HLP-06 */
+/* HLP-05: zero dims, overflow, and ndims out of range are all rejected */
 static void test_calculate_total_elements_errors(void) {
 	const size_t zero_dims[] = {2, 0};
 	const size_t huge_dims[] = {SIZE_MAX, 2};
+	const size_t any_dims[] = {2, 3, 4, 5, 6, 7, 8, 9, 10};
 	size_t total = 0;
 	test_silence_errors();
 
@@ -1818,16 +2438,16 @@ static void test_calculate_total_elements_errors(void) {
 	tensor_clear_error();
 	ASSERT_STATUS(calculate_total_elements(2, huge_dims, &total), TENSOR_ERR_OVERFLOW);
 
-	test_restore_errors();
+	tensor_clear_error();
+	ASSERT_STATUS(calculate_total_elements(1, any_dims, &total), TENSOR_ERR_ARGUMENT); /* fewer than 2 dims */
 
-	const size_t any_dims[] = {2, 3, 4, 5, 6, 7, 8, 9, 10};
 	tensor_clear_error();
-	ASSERT_STATUS(calculate_total_elements(1, any_dims, &total), TENSOR_ERR_ARGUMENT);
-	tensor_clear_error();
-	ASSERT_STATUS(calculate_total_elements(9, any_dims, &total), TENSOR_ERR_ARGUMENT);
+	ASSERT_STATUS(calculate_total_elements(9, any_dims, &total), TENSOR_ERR_ARGUMENT); /* more than MAX_DIMS */
+
+	test_restore_errors();
 }
 
-/* HLP-07 */
+/* HLP-06: flat index -> multi-dimensional index (the last dim ticks first) */
 static void test_unroll_flat_index(void) {
 	const size_t dims[] = {20, 3, 3};
 	size_t index[MAX_DIMS] = {0};
@@ -1840,7 +2460,7 @@ static void test_unroll_flat_index(void) {
 	unroll_flat_index(99, 3, dims, index);
 	ASSERT_EQ_SIZE_T_ARRAY(index, expected_99, 3);
 
-	const size_t expected_100[] = {11, 0, 1}; /* the last dim ticks first */
+	const size_t expected_100[] = {11, 0, 1};
 	unroll_flat_index(100, 3, dims, index);
 	ASSERT_EQ_SIZE_T_ARRAY(index, expected_100, 3);
 
@@ -1849,7 +2469,7 @@ static void test_unroll_flat_index(void) {
 	ASSERT_EQ_SIZE_T_ARRAY(index, expected_last, 3);
 }
 
-/* HLP-08, HLP-09 */
+/* HLP-07: fan-in and fan-out for linear and conv weights */
 static void test_calculate_fans(void) {
 	size_t fan_in = 0;
 	size_t fan_out = 0;
@@ -1865,7 +2485,7 @@ static void test_calculate_fans(void) {
 	ASSERT_EQ_SIZE_T(fan_out, 144);
 }
 
-/* HLP-10 */
+/* HLP-08 */
 static void test_calculate_fans_rejects_zero_dim(void) {
 	const size_t dims[] = {784, 0};
 	size_t fan_in = 0;
@@ -1876,7 +2496,7 @@ static void test_calculate_fans_rejects_zero_dim(void) {
 	test_restore_errors();
 }
 
-/* HLP-11 .. HLP-14 */
+/* HLP-09: the broadcast shape of two shapes */
 static void test_compute_broadcast_shape(void) {
 	size_t out_ndims = 0;
 	size_t out_dims[MAX_DIMS] = {0};
@@ -1910,7 +2530,7 @@ static void test_compute_broadcast_shape(void) {
 	ASSERT_EQ_SIZE_T_ARRAY(out_dims, missing_expected, 3);
 }
 
-/* HLP-14b: matmul's 2-D case broadcasts zero batch dims */
+/* HLP-10: zero batch dims (matmul's 2-D case) */
 static void test_compute_broadcast_shape_zero_dims(void) {
 	size_t out_ndims = 99;
 	size_t out_dims[MAX_DIMS] = {0};
@@ -1926,7 +2546,7 @@ static void test_compute_broadcast_shape_zero_dims(void) {
 	ASSERT_EQ_SIZE_T_ARRAY(out_dims, expected, 1);
 }
 
-/* HLP-15 */
+/* HLP-11 */
 static void test_compute_broadcast_shape_conflict(void) {
 	const size_t a[] = {2, 3};
 	const size_t b[] = {2, 2};
@@ -1938,14 +2558,14 @@ static void test_compute_broadcast_shape_conflict(void) {
 	test_restore_errors();
 }
 
-/* HLP-16, HLP-17 */
+/* HLP-12: stride 0 on new and stretched dims */
 static void test_compute_expanded_strides(void) {
 	size_t strides[MAX_DIMS] = {0};
 
 	const size_t row_dims[] = {1, 3};
 	const size_t row_strides[] = {3, 1};
 	const size_t row_target[] = {4, 1, 3};
-	const size_t row_expected[] = {0, 3, 1}; /* new leading dim gets stride 0 */
+	const size_t row_expected[] = {0, 3, 1}; /* a new leading dim gets stride 0 */
 	ASSERT_STATUS(compute_expanded_strides(2, row_dims, row_strides, 3, row_target, strides), TENSOR_OK);
 	ASSERT_EQ_SIZE_T_ARRAY(strides, row_expected, 3);
 
@@ -1957,21 +2577,24 @@ static void test_compute_expanded_strides(void) {
 	ASSERT_EQ_SIZE_T_ARRAY(strides, column_expected, 2);
 }
 
-/* HLP-16b: the tensor version of the same helper */
+/* HLP-13: the tensor version of the same helper, for both types */
 static void test_compute_expanded_tensor_strides(void) {
 	const size_t dims[] = {1, 3};
 	const size_t target[] = {4, 1, 3};
 	const size_t expected[] = {0, 3, 1};
-	size_t strides[MAX_DIMS] = {0};
+	const enum tensor_data_type types[] = {DATA_TYPE_FLOAT32, DATA_TYPE_INT64};
 
-	struct tensor *t = tensor_init(2, dims);
-	REQUIRE_NOT_NULL(t);
-	ASSERT_STATUS(compute_expanded_tensor_strides(t, 3, target, strides), TENSOR_OK);
-	ASSERT_EQ_SIZE_T_ARRAY(strides, expected, 3);
-	tensor_free(t);
+	for (size_t k = 0; k < 2; k++) {
+		size_t strides[MAX_DIMS] = {0};
+		struct tensor *t = tensor_init(types[k], 2, dims);
+		REQUIRE_NOT_NULL(t);
+		ASSERT_STATUS(compute_expanded_tensor_strides(t, 3, target, strides), TENSOR_OK);
+		ASSERT_EQ_SIZE_T_ARRAY(strides, expected, 3); /* strides count elements, so the type doesn't change them */
+		tensor_free(t);
+	}
 }
 
-/* HLP-18 */
+/* HLP-14 */
 static void test_compute_expanded_strides_conflict(void) {
 	const size_t dims[] = {2, 3};
 	const size_t src_strides[] = {3, 1};
@@ -1983,7 +2606,79 @@ static void test_compute_expanded_strides_conflict(void) {
 	test_restore_errors();
 }
 
-/* HLP-19 */
+/* HLP-15: plain, batched, and broadcast-batched result shapes */
+static void test_compute_matmul_shape(void) {
+	size_t out_ndims = 0;
+	size_t out_dims[MAX_DIMS] = {0};
+
+	struct tensor *a2 = make_f32(2, 3, NULL);
+	struct tensor *b2 = make_f32(3, 5, NULL);
+	REQUIRE_NOT_NULL(a2);
+	REQUIRE_NOT_NULL(b2);
+	const size_t expected_2d[] = {2, 5};
+	ASSERT_STATUS(compute_matmul_shape(a2, b2, &out_ndims, out_dims), TENSOR_OK);
+	ASSERT_EQ_SIZE_T(out_ndims, 2);
+	ASSERT_EQ_SIZE_T_ARRAY(out_dims, expected_2d, 2);
+
+	const size_t a3_dims[] = {4, 2, 3}; /* a batch of 4, times a single shared [3, 5] */
+	struct tensor *a3 = tensor_init(DATA_TYPE_FLOAT32, 3, a3_dims);
+	REQUIRE_NOT_NULL(a3);
+	const size_t expected_batched[] = {4, 2, 5};
+	ASSERT_STATUS(compute_matmul_shape(a3, b2, &out_ndims, out_dims), TENSOR_OK);
+	ASSERT_EQ_SIZE_T(out_ndims, 3);
+	ASSERT_EQ_SIZE_T_ARRAY(out_dims, expected_batched, 3);
+
+	const size_t a_one_dims[] = {1, 2, 3}; /* batch 1 broadcasts against batch 6 */
+	const size_t b_six_dims[] = {6, 3, 5};
+	struct tensor *a_one = tensor_init(DATA_TYPE_FLOAT32, 3, a_one_dims);
+	struct tensor *b_six = tensor_init(DATA_TYPE_FLOAT32, 3, b_six_dims);
+	REQUIRE_NOT_NULL(a_one);
+	REQUIRE_NOT_NULL(b_six);
+	const size_t expected_broadcast[] = {6, 2, 5};
+	ASSERT_STATUS(compute_matmul_shape(a_one, b_six, &out_ndims, out_dims), TENSOR_OK);
+	ASSERT_EQ_SIZE_T(out_ndims, 3);
+	ASSERT_EQ_SIZE_T_ARRAY(out_dims, expected_broadcast, 3);
+
+	tensor_free(b_six);
+	tensor_free(a_one);
+	tensor_free(a3);
+	tensor_free(b2);
+	tensor_free(a2);
+}
+
+/* HLP-16: inner dims that don't match, and batch dims that can't broadcast */
+static void test_compute_matmul_shape_errors(void) {
+	size_t out_ndims = 0;
+	size_t out_dims[MAX_DIMS] = {0};
+
+	const size_t a_batch_dims[] = {2, 2, 3};
+	const size_t b_batch_dims[] = {3, 3, 5};
+	struct tensor *a = make_f32(2, 3, NULL);
+	struct tensor *b_wrong_inner = make_f32(4, 5, NULL);
+	struct tensor *a_batch = tensor_init(DATA_TYPE_FLOAT32, 3, a_batch_dims);
+	struct tensor *b_batch = tensor_init(DATA_TYPE_FLOAT32, 3, b_batch_dims);
+	REQUIRE_NOT_NULL(a);
+	REQUIRE_NOT_NULL(b_wrong_inner);
+	REQUIRE_NOT_NULL(a_batch);
+	REQUIRE_NOT_NULL(b_batch);
+
+	test_silence_errors();
+
+	tensor_clear_error();
+	ASSERT_STATUS(compute_matmul_shape(a, b_wrong_inner, &out_ndims, out_dims), TENSOR_ERR_SHAPE); /* 3 vs 4 */
+
+	tensor_clear_error();
+	ASSERT_STATUS(compute_matmul_shape(a_batch, b_batch, &out_ndims, out_dims), TENSOR_ERR_SHAPE); /* batch 2 vs 3 */
+
+	test_restore_errors();
+
+	tensor_free(b_batch);
+	tensor_free(a_batch);
+	tensor_free(b_wrong_inner);
+	tensor_free(a);
+}
+
+/* HLP-17: the odometer */
 static void test_index_advance(void) {
 	const size_t dims[] = {2, 3, 4};
 	size_t idx[MAX_DIMS] = {0};
@@ -2010,7 +2705,7 @@ static void test_index_advance(void) {
 	ASSERT_EQ_SIZE_T_ARRAY(idx, expected_wrapped, 3);
 }
 
-/* HLP-20 */
+/* HLP-18: index -> offset, in elements */
 static void test_index_to_offset(void) {
 	const size_t strides[] = {12, 4, 1};
 	const size_t idx[] = {1, 2, 3};
@@ -2021,7 +2716,7 @@ static void test_index_to_offset(void) {
 	ASSERT_EQ_SIZE_T(index_to_offset(3, expanded_strides, expanded_idx), 2);
 }
 
-/* HLP-21 */
+/* HLP-19: contiguity */
 static void test_is_tensor_contiguous(void) {
 	const size_t dims[] = {2, 3};
 	const size_t normal_strides[] = {3, 1};
@@ -2040,24 +2735,35 @@ static void test_is_tensor_contiguous(void) {
 	ASSERT_FALSE(is_tensor_contiguous(2, stepped_dims, stepped_strides));
 }
 
-/* MM-K1 .. MM-K4: the kernel on its own, before tensor_matmul */
-static void test_gemm_2d_kernel(void) {
+/* HLP-20: a size-1 dim's stride never matters */
+static void test_is_tensor_contiguous_ignores_size_one_dims(void) {
+	const size_t column_dims[] = {5, 1};
+	const size_t odd_strides[] = {1, 7}; /* the 7 is never used: there's only one column */
+	ASSERT_TRUE(is_tensor_contiguous(2, column_dims, odd_strides));
+
+	const size_t row_dims[] = {1, 4};
+	const size_t odd_row_strides[] = {99, 1};
+	ASSERT_TRUE(is_tensor_contiguous(2, row_dims, odd_row_strides));
+}
+
+/* HLP-21: the float32 matmul kernel on its own */
+static void test_gemm_2d_kernel_f32(void) {
 	const float a[] = {1, 2, 3, 4, 5, 6};	 /* [2, 3] */
 	const float b[] = {7, 8, 9, 10, 11, 12}; /* [3, 2] */
+	const float expected[] = {58, 64, 139, 154};
 	float out[4] = {0};
 
 	/* plain product: alpha 1, beta 0 */
-	gemm_2d_kernel(2, 3, 2, a, 3, 1, b, 2, 1, out, 2, 1, 1.0f, 0.0f);
-	const float expected[] = {58, 64, 139, 154};
+	gemm_2d_kernel_f32(2, 3, 2, a, 3, 1, b, 2, 1, out, 2, 1, 1.0f, 0.0f);
 	for (size_t i = 0; i < 4; i++) {
 		ASSERT_EQ_FLOAT(out[i], expected[i], 0.0);
 	}
 
-	/* beta 1 adds to what's there (how grads accumulate) */
+	/* beta 1 adds to what's already there (how gradients accumulate) */
 	for (size_t i = 0; i < 4; i++) {
 		out[i] = 1.0f;
 	}
-	gemm_2d_kernel(2, 3, 2, a, 3, 1, b, 2, 1, out, 2, 1, 1.0f, 1.0f);
+	gemm_2d_kernel_f32(2, 3, 2, a, 3, 1, b, 2, 1, out, 2, 1, 1.0f, 1.0f);
 	const float expected_accumulated[] = {59, 65, 140, 155};
 	for (size_t i = 0; i < 4; i++) {
 		ASSERT_EQ_FLOAT(out[i], expected_accumulated[i], 0.0);
@@ -2067,21 +2773,1129 @@ static void test_gemm_2d_kernel(void) {
 	for (size_t i = 0; i < 4; i++) {
 		out[i] = 12345.0f;
 	}
-	gemm_2d_kernel(2, 3, 2, a, 3, 1, b, 2, 1, out, 2, 1, 2.0f, 0.0f);
+	gemm_2d_kernel_f32(2, 3, 2, a, 3, 1, b, 2, 1, out, 2, 1, 2.0f, 0.0f);
 	const float expected_doubled[] = {116, 128, 278, 308};
 	for (size_t i = 0; i < 4; i++) {
 		ASSERT_EQ_FLOAT(out[i], expected_doubled[i], 0.0);
 	}
 
-	/* a stored transposed: same matrix, read through swapped strides */
+	/* a stored transposed: the same matrix, read through swapped strides */
 	const float a_transposed[] = {1, 4, 2, 5, 3, 6}; /* [3, 2] in memory */
-	gemm_2d_kernel(2, 3, 2, a_transposed, 1, 2, b, 2, 1, out, 2, 1, 1.0f, 0.0f);
+	gemm_2d_kernel_f32(2, 3, 2, a_transposed, 1, 2, b, 2, 1, out, 2, 1, 1.0f, 0.0f);
 	for (size_t i = 0; i < 4; i++) {
 		ASSERT_EQ_FLOAT(out[i], expected[i], 0.0);
 	}
 }
 
+/* ============================== CRE: creation ============================== */
+
+/* CRE-01: both types get the right metadata */
+static void test_init_both_dtypes(void) {
+	const enum tensor_data_type types[] = {DATA_TYPE_FLOAT32, DATA_TYPE_INT64};
+	const size_t dims[] = {2, 3};
+	const size_t expected_strides[] = {3, 1};
+	for (size_t k = 0; k < 2; k++) {
+		struct tensor *t = tensor_init(types[k], 2, dims);
+		REQUIRE_NOT_NULL(t);
+		struct tensor_info info;
+		ASSERT_STATUS(tensor_info(t, &info), TENSOR_OK);
+		ASSERT_TRUE(info.dtype == types[k]);
+		ASSERT_EQ_SIZE_T(info.n_elements, 6);
+		ASSERT_EQ_SIZE_T_ARRAY(info.strides, expected_strides, 2);
+		ASSERT_TRUE(info.is_contiguous);
+		ASSERT_FALSE(info.is_view);
+		ASSERT_TRUE(t->st->size_in_bytes >= 6 * tensor_data_type_size(types[k]));
+		tensor_free(t);
+	}
+}
+
+/* CRE-02: zero and one, for both types */
+static void test_init_zero_and_one(void) {
+	const size_t dims[] = {2, 2};
+	struct tensor *zero_f = tensor_init_zero(DATA_TYPE_FLOAT32, 2, dims);
+	struct tensor *one_f = tensor_init_one(DATA_TYPE_FLOAT32, 2, dims);
+	struct tensor *zero_i = tensor_init_zero(DATA_TYPE_INT64, 2, dims);
+	struct tensor *one_i = tensor_init_one(DATA_TYPE_INT64, 2, dims);
+	REQUIRE_NOT_NULL(zero_f);
+	REQUIRE_NOT_NULL(one_f);
+	REQUIRE_NOT_NULL(zero_i);
+	REQUIRE_NOT_NULL(one_i);
+
+	const float zeros_f[] = {0, 0, 0, 0};
+	const float ones_f[] = {1, 1, 1, 1};
+	const int64_t zeros_i[] = {0, 0, 0, 0};
+	const int64_t ones_i[] = {1, 1, 1, 1};
+	assert_f32_2d(zero_f, zeros_f, 0.0);
+	assert_f32_2d(one_f, ones_f, 0.0);
+	assert_i64_2d(zero_i, zeros_i);
+	assert_i64_2d(one_i, ones_i);
+
+	tensor_free(one_i);
+	tensor_free(zero_i);
+	tensor_free(one_f);
+	tensor_free(zero_f);
+}
+
+/* CRE-03: typed fills */
+static void test_init_fill(void) {
+	const size_t dims[] = {2, 2};
+	struct tensor *f = tensor_init_fill_f32(2, dims, 2.5f);
+	struct tensor *i = tensor_init_fill_i64(2, dims, -7);
+	REQUIRE_NOT_NULL(f);
+	REQUIRE_NOT_NULL(i);
+	const float expected_f[] = {2.5f, 2.5f, 2.5f, 2.5f};
+	const int64_t expected_i[] = {-7, -7, -7, -7};
+	assert_f32_2d(f, expected_f, 0.0);
+	assert_i64_2d(i, expected_i);
+	tensor_free(i);
+	tensor_free(f);
+}
+
+/* CRE-04: eye, for both types */
+static void test_init_eye(void) {
+	const size_t dims[] = {3, 3};
+	struct tensor *f = tensor_init_eye(DATA_TYPE_FLOAT32, 2, dims);
+	struct tensor *i = tensor_init_eye(DATA_TYPE_INT64, 2, dims);
+	REQUIRE_NOT_NULL(f);
+	REQUIRE_NOT_NULL(i);
+	const float expected_f[] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+	const int64_t expected_i[] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+	assert_f32_2d(f, expected_f, 0.0);
+	assert_i64_2d(i, expected_i);
+	tensor_free(i);
+	tensor_free(f);
+}
+
+/* CRE-05: the element count fits in size_t, but its size in bytes does not */
+static void test_init_rejects_byte_overflow(void) {
+	const size_t dims[] = {SIZE_MAX / 8 + 1, 1};
+	tensor_clear_error();
+	test_silence_errors();
+	struct tensor *t = tensor_init(DATA_TYPE_INT64, 2, dims);
+	test_restore_errors();
+	ASSERT_TRUE(t == NULL);
+	ASSERT_LAST_ERROR(TENSOR_ERR_OVERFLOW);
+	tensor_free(t);
+}
+
+/* CRE-06: an unknown data type is rejected */
+static void test_init_rejects_unknown_dtype(void) {
+	const size_t dims[] = {2, 2};
+	tensor_clear_error();
+	test_silence_errors();
+	struct tensor *t = tensor_init((enum tensor_data_type)99, 2, dims);
+	test_restore_errors();
+	ASSERT_TRUE(t == NULL);
+	ASSERT_LAST_ERROR(TENSOR_ERR_DTYPE);
+	tensor_free(t);
+}
+
+/* CRE-07: bias is a floating [1, n] of zeros, and refuses integer types */
+static void test_init_bias(void) {
+	struct tensor *bias = tensor_init_bias(DATA_TYPE_FLOAT32, 4);
+	REQUIRE_NOT_NULL(bias);
+	ASSERT_EQ_SIZE_T(bias->dims[0], 1);
+	ASSERT_EQ_SIZE_T(bias->dims[1], 4);
+	const float zeros[] = {0, 0, 0, 0};
+	assert_f32_2d(bias, zeros, 0.0);
+	tensor_free(bias);
+
+	tensor_clear_error();
+	test_silence_errors();
+	struct tensor *integer_bias = tensor_init_bias(DATA_TYPE_INT64, 4);
+	test_restore_errors();
+	ASSERT_TRUE(integer_bias == NULL);
+	ASSERT_LAST_ERROR(TENSOR_ERR_DTYPE);
+	tensor_free(integer_bias);
+}
+
+/* CRE-08: Kaiming uniform stays inside +-sqrt(6 / fan_in) */
+static void test_init_kaiming_uniform_range(void) {
+	struct rand_state *rng = rng_from_seed(42);
+	REQUIRE_NOT_NULL(rng);
+	const size_t dims[] = {50, 10};
+	struct tensor *w = tensor_init_rand_kaiming_uniform_f32(rng, 2, dims);
+	REQUIRE_NOT_NULL(w);
+	const float limit = sqrtf(6.0f / 50.0f);
+	bool any_nonzero = false;
+	for (size_t k = 0; k < w->n_elements; k++) {
+		const float value = ((const float *)w->data_ptr)[k];
+		ASSERT_TRUE(value >= -limit && value <= limit);
+		if (value != 0.0f) {
+			any_nonzero = true;
+		}
+	}
+	ASSERT_TRUE(any_nonzero);
+	tensor_free(w);
+	rng_free(rng);
+}
+
+/* ============================== CPY: copies and fills ============================== */
+
+/* CPY-01: clone keeps the type and the values, in new storage */
+static void test_clone_int64(void) {
+	const int64_t values[] = {0, 1000000000000LL, 2000000000000LL, 3000000000000LL, 4000000000000LL, 5000000000000LL};
+	struct tensor *src = make_i64(2, 3, values);
+	REQUIRE_NOT_NULL(src);
+	struct tensor *copy = tensor_clone(src);
+	REQUIRE_NOT_NULL(copy);
+	ASSERT_TRUE(copy->dtype == DATA_TYPE_INT64);
+	ASSERT_TRUE(copy->st != src->st);
+	assert_i64_2d(copy, values); /* values beyond float32's exact range */
+	tensor_free(copy);
+	tensor_free(src);
+}
+
+/* CPY-02: cloning a transposed view produces a contiguous tensor in the view's order */
+static void test_clone_of_transposed_view(void) {
+	const float values[] = {0, 1, 2, 3, 4, 5};
+	struct tensor *src = make_f32(2, 3, values);
+	REQUIRE_NOT_NULL(src);
+	struct tensor *transposed = tensor_transpose(src);
+	REQUIRE_NOT_NULL(transposed);
+	struct tensor *copy = tensor_clone(transposed);
+	REQUIRE_NOT_NULL(copy);
+
+	struct tensor_info info;
+	ASSERT_STATUS(tensor_info(copy, &info), TENSOR_OK);
+	ASSERT_TRUE(info.is_contiguous);
+	const float expected[] = {0, 3, 1, 4, 2, 5};
+	for (size_t k = 0; k < 6; k++) {
+		ASSERT_EQ_FLOAT(((const float *)copy->data_ptr)[k], expected[k], 0.0);
+	}
+
+	tensor_free(copy);
+	tensor_free(transposed);
+	tensor_free(src);
+}
+
+/* CPY-03: copy_to refuses to copy between different types */
+static void test_copy_to_rejects_dtype_mismatch(void) {
+	struct tensor *integers = make_i64(2, 2, NULL);
+	struct tensor *floats = make_f32(2, 2, NULL);
+	REQUIRE_NOT_NULL(integers);
+	REQUIRE_NOT_NULL(floats);
+	tensor_clear_error();
+	test_silence_errors();
+	ASSERT_STATUS(tensor_copy_to(integers, floats), TENSOR_ERR_DTYPE);
+	test_restore_errors();
+	tensor_free(floats);
+	tensor_free(integers);
+}
+
+/* CPY-04: copy_to writes through the destination's strides */
+static void test_copy_to_strided_destination(void) {
+	const size_t base_dims[] = {2, 3};
+	const struct tensor_slice_range middle_column[] = {{0, 2, 1}, {1, 2, 1}};
+	const float source_values[] = {7, 8};
+	struct tensor *base = tensor_init_fill_f32(2, base_dims, -1.0f);
+	struct tensor *src = make_f32(2, 1, source_values);
+	REQUIRE_NOT_NULL(base);
+	REQUIRE_NOT_NULL(src);
+	struct tensor *column = tensor_slice(base, 2, middle_column);
+	REQUIRE_NOT_NULL(column);
+
+	ASSERT_STATUS(tensor_copy_to(src, column), TENSOR_OK);
+	const float expected[] = {-1, 7, -1, -1, 8, -1};
+	assert_f32_2d(base, expected, 0.0);
+
+	tensor_free(column);
+	tensor_free(src);
+	tensor_free(base);
+}
+
+/* CPY-05: the dtype-agnostic fills */
+static void test_fill_zero_and_one_in_place(void) {
+	struct tensor *f = make_f32(2, 2, NULL);
+	struct tensor *i = make_i64(2, 2, NULL);
+	REQUIRE_NOT_NULL(f);
+	REQUIRE_NOT_NULL(i);
+
+	ASSERT_STATUS(tensor_fill_one_in_place(f), TENSOR_OK);
+	ASSERT_STATUS(tensor_fill_one_in_place(i), TENSOR_OK);
+	const float ones_f[] = {1, 1, 1, 1};
+	const int64_t ones_i[] = {1, 1, 1, 1};
+	assert_f32_2d(f, ones_f, 0.0);
+	assert_i64_2d(i, ones_i);
+
+	ASSERT_STATUS(tensor_fill_zero_in_place(f), TENSOR_OK);
+	ASSERT_STATUS(tensor_fill_zero_in_place(i), TENSOR_OK);
+	const float zeros_f[] = {0, 0, 0, 0};
+	const int64_t zeros_i[] = {0, 0, 0, 0};
+	assert_f32_2d(f, zeros_f, 0.0);
+	assert_i64_2d(i, zeros_i);
+
+	tensor_free(i);
+	tensor_free(f);
+}
+
+/* CPY-06: a typed fill refuses the other type */
+static void test_fill_f32_rejects_int64(void) {
+	struct tensor *i = make_i64(2, 2, NULL);
+	REQUIRE_NOT_NULL(i);
+	tensor_clear_error();
+	test_silence_errors();
+	ASSERT_STATUS(tensor_fill_in_place_f32(i, 1.0f), TENSOR_ERR_DTYPE);
+	test_restore_errors();
+	tensor_free(i);
+}
+
+/* ============================== VIEW: views ============================== */
+
+/* VIEW-01: a view lands on the same element for both types (catches byte-vs-element offset bugs) */
+static void test_view_offsets_both_dtypes(void) {
+	const struct tensor_slice_range ranges[] = {{1, 3, 1}, {1, 4, 1}}; /* rows 1-2, columns 1-3 */
+	struct tensor *f = make_f32(3, 4, NULL);
+	struct tensor *i = make_i64(3, 4, NULL);
+	REQUIRE_NOT_NULL(f);
+	REQUIRE_NOT_NULL(i);
+	for (size_t k = 0; k < 12; k++) {
+		((float *)f->data_ptr)[k] = (float)k;
+		((int64_t *)i->data_ptr)[k] = (int64_t)k;
+	}
+
+	struct tensor *f_view = tensor_slice(f, 2, ranges);
+	struct tensor *i_view = tensor_slice(i, 2, ranges);
+	REQUIRE_NOT_NULL(f_view);
+	REQUIRE_NOT_NULL(i_view);
+	ASSERT_TRUE(i_view->dtype == DATA_TYPE_INT64);
+	ASSERT_EQ_FLOAT(at_f32(f_view, 0, 0), 5.0f, 0.0);
+	ASSERT_TRUE(at_i64(i_view, 0, 0) == 5);
+	ASSERT_TRUE(at_i64(i_view, 1, 2) == 11); /* the view's [1][2] is the original's [2][3] */
+
+	tensor_free(i_view);
+	tensor_free(f_view);
+	tensor_free(i);
+	tensor_free(f);
+}
+
+/* VIEW-02: a view reaching past the end of its storage is rejected */
+static void test_view_rejects_out_of_bounds(void) {
+	struct tensor *t = make_i64(2, 2, NULL); /* 32 bytes: exactly 4 int64 elements, no padding */
+	REQUIRE_NOT_NULL(t);
+	const size_t dims[] = {2, 1};
+	const size_t strides[] = {1, 1};
+	tensor_clear_error();
+	test_silence_errors();
+	struct tensor *view = tensor_view(t, 3, 2, dims, strides); /* would reach element 4 */
+	test_restore_errors();
+	ASSERT_TRUE(view == NULL);
+	ASSERT_LAST_ERROR(TENSOR_ERR_LAYOUT);
+	tensor_free(view);
+	tensor_free(t);
+}
+
+/* VIEW-03: reshaping a non-contiguous view is rejected */
+static void test_reshape_rejects_non_contiguous(void) {
+	struct tensor *t = make_f32(2, 3, NULL);
+	REQUIRE_NOT_NULL(t);
+	struct tensor *transposed = tensor_transpose(t);
+	REQUIRE_NOT_NULL(transposed);
+	const size_t dims[] = {3, 2};
+	tensor_clear_error();
+	test_silence_errors();
+	struct tensor *reshaped = tensor_reshape(transposed, 2, dims);
+	test_restore_errors();
+	ASSERT_TRUE(reshaped == NULL);
+	ASSERT_LAST_ERROR(TENSOR_ERR_LAYOUT);
+	tensor_free(reshaped);
+	tensor_free(transposed);
+	tensor_free(t);
+}
+
+/* VIEW-04: an expanded view cannot be written to */
+static void test_expanded_view_is_read_only(void) {
+	struct tensor *row = make_f32(1, 3, NULL);
+	REQUIRE_NOT_NULL(row);
+	const size_t dims[] = {2, 3};
+	struct tensor *expanded = tensor_expand(row, 2, dims);
+	REQUIRE_NOT_NULL(expanded);
+	tensor_clear_error();
+	test_silence_errors();
+	ASSERT_STATUS(tensor_fill_one_in_place(expanded), TENSOR_ERR_LAYOUT);
+	test_restore_errors();
+	tensor_free(expanded);
+	tensor_free(row);
+}
+
+/* ============================== OPS: elementwise ============================== */
+
+/* OPS-01: same-shape add (the contiguous path) */
+static void test_add_same_shape(void) {
+	const float a_values[] = {1, 2, 3, 4};
+	const float b_values[] = {10, 20, 30, 40};
+	struct tensor *a = make_f32(2, 2, a_values);
+	struct tensor *b = make_f32(2, 2, b_values);
+	struct tensor *out = make_f32(2, 2, NULL);
+	REQUIRE_NOT_NULL(a);
+	REQUIRE_NOT_NULL(b);
+	REQUIRE_NOT_NULL(out);
+	ASSERT_STATUS(tensor_add(a, b, out), TENSOR_OK);
+	const float expected[] = {11, 22, 33, 44};
+	assert_f32_2d(out, expected, 0.0);
+	tensor_free(out);
+	tensor_free(b);
+	tensor_free(a);
+}
+
+/* OPS-02: adding a bias row (the broadcast path) */
+static void test_add_broadcast_bias(void) {
+	const float a_values[] = {1, 2, 3, 4, 5, 6};
+	const float bias_values[] = {10, 20, 30};
+	struct tensor *a = make_f32(2, 3, a_values);
+	struct tensor *bias = make_f32(1, 3, bias_values);
+	struct tensor *out = make_f32(2, 3, NULL);
+	REQUIRE_NOT_NULL(a);
+	REQUIRE_NOT_NULL(bias);
+	REQUIRE_NOT_NULL(out);
+	ASSERT_STATUS(tensor_add(a, bias, out), TENSOR_OK);
+	const float expected[] = {11, 22, 33, 14, 25, 36};
+	assert_f32_2d(out, expected, 0.0);
+	tensor_free(out);
+	tensor_free(bias);
+	tensor_free(a);
+}
+
+/* OPS-03: int64 addition is exact, even beyond float32's range */
+static void test_add_int64_exact(void) {
+	const int64_t a_values[] = {1000000000000LL, 2};
+	const int64_t b_values[] = {3, 4000000000000LL};
+	struct tensor *a = make_i64(1, 2, a_values);
+	struct tensor *b = make_i64(1, 2, b_values);
+	struct tensor *out = make_i64(1, 2, NULL);
+	REQUIRE_NOT_NULL(a);
+	REQUIRE_NOT_NULL(b);
+	REQUIRE_NOT_NULL(out);
+	ASSERT_STATUS(tensor_add(a, b, out), TENSOR_OK);
+	const int64_t expected[] = {1000000000003LL, 4000000000002LL};
+	assert_i64_2d(out, expected);
+	tensor_free(out);
+	tensor_free(b);
+	tensor_free(a);
+}
+
+/* OPS-04: integer division is refused */
+static void test_div_rejects_int64(void) {
+	struct tensor *a = make_i64(1, 2, NULL);
+	struct tensor *out = make_i64(1, 2, NULL);
+	REQUIRE_NOT_NULL(a);
+	REQUIRE_NOT_NULL(out);
+	tensor_clear_error();
+	test_silence_errors();
+	ASSERT_STATUS(tensor_div(a, a, out), TENSOR_ERR_DTYPE);
+	test_restore_errors();
+	tensor_free(out);
+	tensor_free(a);
+}
+
+/* OPS-05: maximum propagates NaN instead of dropping it */
+static void test_maximum_propagates_nan(void) {
+	const float a_values[] = {NAN, 1};
+	const float b_values[] = {0, 2};
+	struct tensor *a = make_f32(1, 2, a_values);
+	struct tensor *b = make_f32(1, 2, b_values);
+	struct tensor *out = make_f32(1, 2, NULL);
+	REQUIRE_NOT_NULL(a);
+	REQUIRE_NOT_NULL(b);
+	REQUIRE_NOT_NULL(out);
+	ASSERT_STATUS(tensor_maximum(a, b, out), TENSOR_OK);
+	ASSERT_TRUE(isnan(at_f32(out, 0, 0)));
+	ASSERT_EQ_FLOAT(at_f32(out, 0, 1), 2.0f, 0.0);
+	tensor_free(out);
+	tensor_free(b);
+	tensor_free(a);
+}
+
+/* OPS-06: mixed types are refused */
+static void test_binary_rejects_mixed_dtypes(void) {
+	struct tensor *a = make_f32(1, 2, NULL);
+	struct tensor *b = make_i64(1, 2, NULL);
+	struct tensor *out = make_f32(1, 2, NULL);
+	REQUIRE_NOT_NULL(a);
+	REQUIRE_NOT_NULL(b);
+	REQUIRE_NOT_NULL(out);
+	tensor_clear_error();
+	test_silence_errors();
+	ASSERT_STATUS(tensor_add(a, b, out), TENSOR_ERR_DTYPE);
+	test_restore_errors();
+	tensor_free(out);
+	tensor_free(b);
+	tensor_free(a);
+}
+
+/* OPS-07: relu and tanh, with NaN passing through relu */
+static void test_relu_and_tanh(void) {
+	const float values[] = {-1, 0, 2, NAN};
+	struct tensor *x = make_f32(1, 4, values);
+	struct tensor *relu_out = make_f32(1, 4, NULL);
+	REQUIRE_NOT_NULL(x);
+	REQUIRE_NOT_NULL(relu_out);
+	ASSERT_STATUS(tensor_relu(x, relu_out), TENSOR_OK);
+	ASSERT_EQ_FLOAT(at_f32(relu_out, 0, 0), 0.0f, 0.0);
+	ASSERT_EQ_FLOAT(at_f32(relu_out, 0, 1), 0.0f, 0.0);
+	ASSERT_EQ_FLOAT(at_f32(relu_out, 0, 2), 2.0f, 0.0);
+	ASSERT_TRUE(isnan(at_f32(relu_out, 0, 3)));
+
+	const float tanh_values[] = {0, 1};
+	struct tensor *y = make_f32(1, 2, tanh_values);
+	struct tensor *tanh_out = make_f32(1, 2, NULL);
+	REQUIRE_NOT_NULL(y);
+	REQUIRE_NOT_NULL(tanh_out);
+	ASSERT_STATUS(tensor_tanh(y, tanh_out), TENSOR_OK);
+	const float expected_tanh[] = {0.0f, 0.761594f};
+	assert_f32_2d(tanh_out, expected_tanh, 1e-5);
+
+	tensor_free(tanh_out);
+	tensor_free(y);
+	tensor_free(relu_out);
+	tensor_free(x);
+}
+
+/* OPS-08: unary ops refuse int64 instead of silently doing nothing */
+static void test_unary_rejects_int64(void) {
+	struct tensor *x = make_i64(1, 2, NULL);
+	struct tensor *out = make_i64(1, 2, NULL);
+	REQUIRE_NOT_NULL(x);
+	REQUIRE_NOT_NULL(out);
+	tensor_clear_error();
+	test_silence_errors();
+	ASSERT_STATUS(tensor_tanh(x, out), TENSOR_ERR_DTYPE);
+	test_restore_errors();
+	tensor_free(out);
+	tensor_free(x);
+}
+
+/* OPS-09: a zero scalar is fine for every float operation */
+static void test_scalar_ops_allow_zero(void) {
+	const float values[] = {1, -2};
+	struct tensor *x = make_f32(1, 2, values);
+	struct tensor *out = make_f32(1, 2, NULL);
+	REQUIRE_NOT_NULL(x);
+	REQUIRE_NOT_NULL(out);
+
+	ASSERT_STATUS(tensor_scalar_op_f32(x, out, 0.0f, TENSOR_BINARY_OP_ADD), TENSOR_OK);
+	assert_f32_2d(out, values, 0.0);
+
+	ASSERT_STATUS(tensor_scalar_op_f32(x, out, 0.0f, TENSOR_BINARY_OP_MUL), TENSOR_OK);
+	const float zeros[] = {0, 0};
+	for (size_t j = 0; j < 2; j++) {
+		ASSERT_TRUE(at_f32(out, 0, j) == 0.0f); /* -0.0 and 0.0 compare equal */
+	}
+	(void)zeros;
+
+	ASSERT_STATUS(tensor_scalar_op_f32(x, out, 0.0f, TENSOR_BINARY_OP_MAXIMUM), TENSOR_OK);
+	const float expected_max[] = {1, 0};
+	assert_f32_2d(out, expected_max, 0.0);
+
+	tensor_free(out);
+	tensor_free(x);
+}
+
+/* OPS-10: integer scalar division is refused */
+static void test_scalar_div_rejects_int64(void) {
+	struct tensor *x = make_i64(1, 2, NULL);
+	struct tensor *out = make_i64(1, 2, NULL);
+	REQUIRE_NOT_NULL(x);
+	REQUIRE_NOT_NULL(out);
+	tensor_clear_error();
+	test_silence_errors();
+	ASSERT_STATUS(tensor_scalar_op_i64(x, out, 2, TENSOR_BINARY_OP_DIV), TENSOR_ERR_DTYPE);
+	test_restore_errors();
+	tensor_free(out);
+	tensor_free(x);
+}
+
+/* OPS-11: a unary op reading a transposed view (the strided path) */
+static void test_relu_on_transposed_view(void) {
+	const float values[] = {-1, 2, -3, 4, -5, 6};
+	struct tensor *x = make_f32(2, 3, values);
+	REQUIRE_NOT_NULL(x);
+	struct tensor *transposed = tensor_transpose(x); /* [[-1, 4], [2, -5], [-3, 6]] */
+	struct tensor *out = make_f32(3, 2, NULL);
+	REQUIRE_NOT_NULL(transposed);
+	REQUIRE_NOT_NULL(out);
+	ASSERT_STATUS(tensor_relu(transposed, out), TENSOR_OK);
+	const float expected[] = {0, 4, 2, 0, 0, 6};
+	assert_f32_2d(out, expected, 0.0);
+	tensor_free(out);
+	tensor_free(transposed);
+	tensor_free(x);
+}
+
+/* ============================== RED: reductions ============================== */
+
+/* RED-01: sum_all, for both types */
+static void test_sum_all_both_dtypes(void) {
+	const float f_values[] = {1, 2, 3, 4};
+	const int64_t i_values[] = {1, 2, 3, 4};
+	struct tensor *f = make_f32(2, 2, f_values);
+	struct tensor *i = make_i64(2, 2, i_values);
+	struct tensor *f_out = make_f32(1, 1, NULL);
+	struct tensor *i_out = make_i64(1, 1, NULL);
+	REQUIRE_NOT_NULL(f);
+	REQUIRE_NOT_NULL(i);
+	REQUIRE_NOT_NULL(f_out);
+	REQUIRE_NOT_NULL(i_out);
+	ASSERT_STATUS(tensor_sum_all(f, f_out), TENSOR_OK);
+	ASSERT_STATUS(tensor_sum_all(i, i_out), TENSOR_OK);
+	ASSERT_EQ_FLOAT(at_f32(f_out, 0, 0), 10.0f, 0.0);
+	ASSERT_TRUE(at_i64(i_out, 0, 0) == 10);
+	tensor_free(i_out);
+	tensor_free(f_out);
+	tensor_free(i);
+	tensor_free(f);
+}
+
+/* RED-02: sum_all refuses mixed types */
+static void test_sum_all_rejects_mixed_dtypes(void) {
+	struct tensor *f = make_f32(2, 2, NULL);
+	struct tensor *i_out = make_i64(1, 1, NULL);
+	REQUIRE_NOT_NULL(f);
+	REQUIRE_NOT_NULL(i_out);
+	tensor_clear_error();
+	test_silence_errors();
+	ASSERT_STATUS(tensor_sum_all(f, i_out), TENSOR_ERR_DTYPE);
+	test_restore_errors();
+	tensor_free(i_out);
+	tensor_free(f);
+}
+
+/* RED-03: summing along each axis */
+static void test_sum_along_axis(void) {
+	const float values[] = {1, 2, 3, 4, 5, 6};
+	struct tensor *src = make_f32(2, 3, values);
+	REQUIRE_NOT_NULL(src);
+	const size_t rows_dims[] = {1, 3};
+	const size_t columns_dims[] = {2, 1};
+	struct tensor *down_columns = tensor_init_zero(DATA_TYPE_FLOAT32, 2, rows_dims);
+	struct tensor *across_rows = tensor_init_zero(DATA_TYPE_FLOAT32, 2, columns_dims);
+	REQUIRE_NOT_NULL(down_columns);
+	REQUIRE_NOT_NULL(across_rows);
+
+	ASSERT_STATUS(tensor_sum_along_axis_and_add_to(src, 0, down_columns), TENSOR_OK);
+	ASSERT_STATUS(tensor_sum_along_axis_and_add_to(src, 1, across_rows), TENSOR_OK);
+	const float expected_axis_0[] = {5, 7, 9};
+	const float expected_axis_1[] = {6, 15};
+	assert_f32_2d(down_columns, expected_axis_0, 0.0);
+	assert_f32_2d(across_rows, expected_axis_1, 0.0);
+
+	tensor_free(across_rows);
+	tensor_free(down_columns);
+	tensor_free(src);
+}
+
+/* RED-04: the broadcast backward sums down to the bias shape, and accumulates */
+static void test_sum_over_broadcast_axes(void) {
+	const float values[] = {1, 2, 3, 4, 5, 6};
+	struct tensor *grad = make_f32(2, 3, values);
+	const size_t bias_dims[] = {1, 3};
+	struct tensor *bias_grad = tensor_init_zero(DATA_TYPE_FLOAT32, 2, bias_dims);
+	REQUIRE_NOT_NULL(grad);
+	REQUIRE_NOT_NULL(bias_grad);
+
+	ASSERT_STATUS(tensor_sum_over_broadcast_axes_add_to(grad, bias_grad), TENSOR_OK);
+	const float expected_once[] = {5, 7, 9};
+	assert_f32_2d(bias_grad, expected_once, 0.0);
+
+	ASSERT_STATUS(tensor_sum_over_broadcast_axes_add_to(grad, bias_grad), TENSOR_OK);
+	const float expected_twice[] = {10, 14, 18};
+	assert_f32_2d(bias_grad, expected_twice, 0.0);
+
+	tensor_free(bias_grad);
+	tensor_free(grad);
+}
+
+/* ============================== MM: matmul ============================== */
+
+/* MM-01, MM-02: plain matmul, then matmul_add_to accumulating */
+static void test_matmul_and_add_to(void) {
+	const float a_values[] = {1, 2, 3, 4, 5, 6};
+	const float b_values[] = {7, 8, 9, 10, 11, 12};
+	struct tensor *a = make_f32(2, 3, a_values);
+	struct tensor *b = make_f32(3, 2, b_values);
+	struct tensor *out = make_f32(2, 2, NULL);
+	REQUIRE_NOT_NULL(a);
+	REQUIRE_NOT_NULL(b);
+	REQUIRE_NOT_NULL(out);
+
+	ASSERT_STATUS(tensor_matmul(a, b, out), TENSOR_OK);
+	const float expected[] = {58, 64, 139, 154};
+	assert_f32_2d(out, expected, 0.0);
+
+	ASSERT_STATUS(tensor_fill_one_in_place(out), TENSOR_OK);
+	ASSERT_STATUS(tensor_matmul_add_to(a, b, out), TENSOR_OK);
+	const float expected_accumulated[] = {59, 65, 140, 155};
+	assert_f32_2d(out, expected_accumulated, 0.0);
+
+	tensor_free(out);
+	tensor_free(b);
+	tensor_free(a);
+}
+
+/* MM-03: a batch of 2 against one shared matrix (catches wrong batch offsets) */
+static void test_matmul_batched_shared_weight(void) {
+	const size_t a_dims[] = {2, 2, 3};
+	const size_t out_dims[] = {2, 2, 2};
+	const float a_values[] = {1, 2, 3, 4, 5, 6,  /* batch 0 */
+	                          1, 1, 1, 1, 1, 1}; /* batch 1 */
+	const float b_values[] = {7, 8, 9, 10, 11, 12};
+	struct tensor *a = tensor_init(DATA_TYPE_FLOAT32, 3, a_dims);
+	struct tensor *b = make_f32(3, 2, b_values);
+	struct tensor *out = tensor_init(DATA_TYPE_FLOAT32, 3, out_dims);
+	REQUIRE_NOT_NULL(a);
+	REQUIRE_NOT_NULL(b);
+	REQUIRE_NOT_NULL(out);
+	memcpy(a->data_ptr, a_values, sizeof(a_values));
+
+	ASSERT_STATUS(tensor_matmul(a, b, out), TENSOR_OK);
+	const float expected[] = {58, 64, 139, 154, /* batch 0 */
+	                          27, 30, 27, 30};  /* batch 1: column sums of b */
+	for (size_t k = 0; k < 8; k++) {
+		ASSERT_EQ_FLOAT(((const float *)out->data_ptr)[k], expected[k], 0.0);
+	}
+
+	tensor_free(out);
+	tensor_free(b);
+	tensor_free(a);
+}
+
+/* MM-04: an input given as a transposed view gives the same product */
+static void test_matmul_transposed_input(void) {
+	const float a_stored_transposed[] = {1, 4, 2, 5, 3, 6}; /* [3, 2]; its transpose is [[1,2,3],[4,5,6]] */
+	const float b_values[] = {7, 8, 9, 10, 11, 12};
+	struct tensor *a_storage = make_f32(3, 2, a_stored_transposed);
+	struct tensor *b = make_f32(3, 2, b_values);
+	struct tensor *out = make_f32(2, 2, NULL);
+	REQUIRE_NOT_NULL(a_storage);
+	REQUIRE_NOT_NULL(b);
+	REQUIRE_NOT_NULL(out);
+	struct tensor *a = tensor_transpose(a_storage);
+	REQUIRE_NOT_NULL(a);
+
+	ASSERT_STATUS(tensor_matmul(a, b, out), TENSOR_OK);
+	const float expected[] = {58, 64, 139, 154};
+	assert_f32_2d(out, expected, 0.0);
+
+	tensor_free(a);
+	tensor_free(out);
+	tensor_free(b);
+	tensor_free(a_storage);
+}
+
+/* MM-05: an output sharing storage with an input is refused */
+static void test_matmul_rejects_aliasing(void) {
+	struct tensor *a = make_f32(2, 2, NULL);
+	struct tensor *b = make_f32(2, 2, NULL);
+	REQUIRE_NOT_NULL(a);
+	REQUIRE_NOT_NULL(b);
+	struct tensor *alias = tensor_copy(a); /* a new struct over a's storage */
+	REQUIRE_NOT_NULL(alias);
+	tensor_clear_error();
+	test_silence_errors();
+	ASSERT_STATUS(tensor_matmul(a, b, alias), TENSOR_ERR_LAYOUT);
+	test_restore_errors();
+	tensor_free(alias);
+	tensor_free(b);
+	tensor_free(a);
+}
+
+/* ============================== LOSS: losses and activation backwards ============================== */
+
+/* LOSS-01, LOSS-02: mse and its backward (accumulating) */
+static void test_mse_forward_and_backward(void) {
+	const float prediction_values[] = {1, 3};
+	const float target_values[] = {0, 1};
+	struct tensor *prediction = make_f32(2, 1, prediction_values);
+	struct tensor *target = make_f32(2, 1, target_values);
+	struct tensor *loss = make_f32(1, 1, NULL);
+	struct tensor *grad_out = tensor_init_fill_f32(2, (const size_t[]){1, 1}, 1.0f);
+	struct tensor *grad_in = tensor_init_zero(DATA_TYPE_FLOAT32, 2, (const size_t[]){2, 1});
+	REQUIRE_NOT_NULL(prediction);
+	REQUIRE_NOT_NULL(target);
+	REQUIRE_NOT_NULL(loss);
+	REQUIRE_NOT_NULL(grad_out);
+	REQUIRE_NOT_NULL(grad_in);
+
+	ASSERT_STATUS(tensor_mse(prediction, target, loss), TENSOR_OK);
+	ASSERT_EQ_FLOAT(at_f32(loss, 0, 0), 2.5f, 1e-6);
+
+	ASSERT_STATUS(tensor_mse_backward_add_to(prediction, target, grad_out, grad_in), TENSOR_OK);
+	const float expected_once[] = {1, 2};
+	assert_f32_2d(grad_in, expected_once, 1e-6);
+
+	ASSERT_STATUS(tensor_mse_backward_add_to(prediction, target, grad_out, grad_in), TENSOR_OK);
+	const float expected_twice[] = {2, 4};
+	assert_f32_2d(grad_in, expected_twice, 1e-6);
+
+	tensor_free(grad_in);
+	tensor_free(grad_out);
+	tensor_free(loss);
+	tensor_free(target);
+	tensor_free(prediction);
+}
+
+/* LOSS-03, LOSS-04: hard-label cross-entropy on [[2, 0]] with label 0 */
+static void test_softmax_ce_hard_known_values(void) {
+	const float logits_values[] = {2, 0};
+	const int64_t label_values[] = {0};
+	struct tensor *logits = make_f32(1, 2, logits_values);
+	struct tensor *labels = make_i64(1, 1, label_values);
+	struct tensor *loss = make_f32(1, 1, NULL);
+	struct tensor *probabilities = make_f32(1, 2, NULL);
+	struct tensor *grad_out = tensor_init_fill_f32(2, (const size_t[]){1, 1}, 1.0f);
+	struct tensor *grad_in = tensor_init_zero(DATA_TYPE_FLOAT32, 2, (const size_t[]){1, 2});
+	REQUIRE_NOT_NULL(logits);
+	REQUIRE_NOT_NULL(labels);
+	REQUIRE_NOT_NULL(loss);
+	REQUIRE_NOT_NULL(probabilities);
+	REQUIRE_NOT_NULL(grad_out);
+	REQUIRE_NOT_NULL(grad_in);
+
+	ASSERT_STATUS(tensor_softmax_cross_entropy_hard_labels(logits, labels, loss, probabilities), TENSOR_OK);
+	ASSERT_EQ_FLOAT(at_f32(loss, 0, 0), 0.126928f, 1e-5);
+	const float expected_probabilities[] = {0.880797f, 0.119203f};
+	assert_f32_2d(probabilities, expected_probabilities, 1e-5);
+
+	ASSERT_STATUS(tensor_softmax_cross_entropy_hard_labels_backward_add_to(probabilities, labels, grad_out, grad_in), TENSOR_OK);
+	const float expected_grad[] = {-0.119203f, 0.119203f};
+	assert_f32_2d(grad_in, expected_grad, 1e-5);
+
+	tensor_free(grad_in);
+	tensor_free(grad_out);
+	tensor_free(probabilities);
+	tensor_free(loss);
+	tensor_free(labels);
+	tensor_free(logits);
+}
+
+/* LOSS-05: hard labels and one-hot soft labels give exactly the same loss and gradient */
+static void test_softmax_ce_hard_matches_soft(void) {
+	const float logits_values[] = {2.0f, 0.0f, 1.0f, 0.5f, 1.5f, -1.0f};
+	const int64_t label_values[] = {2, 1};
+	struct tensor *logits = make_f32(2, 3, logits_values);
+	struct tensor *labels = make_i64(2, 1, label_values);
+	struct tensor *targets = make_f32(2, 3, NULL);
+	struct tensor *loss_hard = make_f32(1, 1, NULL);
+	struct tensor *loss_soft = make_f32(1, 1, NULL);
+	struct tensor *probabilities_hard = make_f32(2, 3, NULL);
+	struct tensor *probabilities_soft = make_f32(2, 3, NULL);
+	struct tensor *grad_out = tensor_init_fill_f32(2, (const size_t[]){1, 1}, 1.0f);
+	struct tensor *grad_hard = tensor_init_zero(DATA_TYPE_FLOAT32, 2, (const size_t[]){2, 3});
+	struct tensor *grad_soft = tensor_init_zero(DATA_TYPE_FLOAT32, 2, (const size_t[]){2, 3});
+	REQUIRE_NOT_NULL(logits);
+	REQUIRE_NOT_NULL(labels);
+	REQUIRE_NOT_NULL(targets);
+	REQUIRE_NOT_NULL(loss_hard);
+	REQUIRE_NOT_NULL(loss_soft);
+	REQUIRE_NOT_NULL(probabilities_hard);
+	REQUIRE_NOT_NULL(probabilities_soft);
+	REQUIRE_NOT_NULL(grad_out);
+	REQUIRE_NOT_NULL(grad_hard);
+	REQUIRE_NOT_NULL(grad_soft);
+
+	ASSERT_STATUS(tensor_one_hot_encode(labels, targets), TENSOR_OK);
+	ASSERT_STATUS(tensor_softmax_cross_entropy_hard_labels(logits, labels, loss_hard, probabilities_hard), TENSOR_OK);
+	ASSERT_STATUS(tensor_softmax_cross_entropy_soft_labels(logits, targets, loss_soft, probabilities_soft), TENSOR_OK);
+	ASSERT_EQ_FLOAT(at_f32(loss_hard, 0, 0), at_f32(loss_soft, 0, 0), 0.0);
+
+	ASSERT_STATUS(tensor_softmax_cross_entropy_hard_labels_backward_add_to(probabilities_hard, labels, grad_out, grad_hard), TENSOR_OK);
+	ASSERT_STATUS(tensor_softmax_cross_entropy_soft_labels_backward_add_to(probabilities_soft, targets, grad_out, grad_soft), TENSOR_OK);
+	for (size_t i = 0; i < 2; i++) {
+		for (size_t j = 0; j < 3; j++) {
+			ASSERT_EQ_FLOAT(at_f32(grad_hard, i, j), at_f32(grad_soft, i, j), 0.0);
+		}
+	}
+
+	tensor_free(grad_soft);
+	tensor_free(grad_hard);
+	tensor_free(grad_out);
+	tensor_free(probabilities_soft);
+	tensor_free(probabilities_hard);
+	tensor_free(loss_soft);
+	tensor_free(loss_hard);
+	tensor_free(targets);
+	tensor_free(labels);
+	tensor_free(logits);
+}
+
+/* LOSS-06: a negative label is rejected before anything is written */
+static void test_softmax_ce_rejects_negative_label(void) {
+	const int64_t label_values[] = {-1, 0};
+	struct tensor *logits = tensor_init_zero(DATA_TYPE_FLOAT32, 2, (const size_t[]){2, 2});
+	struct tensor *labels = make_i64(2, 1, label_values);
+	struct tensor *loss = tensor_init_fill_f32(2, (const size_t[]){1, 1}, 7.0f);
+	struct tensor *probabilities = tensor_init_fill_f32(2, (const size_t[]){2, 2}, 7.0f);
+	REQUIRE_NOT_NULL(logits);
+	REQUIRE_NOT_NULL(labels);
+	REQUIRE_NOT_NULL(loss);
+	REQUIRE_NOT_NULL(probabilities);
+
+	tensor_clear_error();
+	test_silence_errors();
+	ASSERT_STATUS(tensor_softmax_cross_entropy_hard_labels(logits, labels, loss, probabilities), TENSOR_ERR_ARGUMENT);
+	test_restore_errors();
+
+	ASSERT_EQ_FLOAT(at_f32(loss, 0, 0), 7.0f, 0.0);
+	const float untouched[] = {7, 7, 7, 7};
+	assert_f32_2d(probabilities, untouched, 0.0);
+
+	tensor_free(probabilities);
+	tensor_free(loss);
+	tensor_free(labels);
+	tensor_free(logits);
+}
+
+/* LOSS-07: labels given as a view (a batch sliced from the full set) read the right values */
+static void test_softmax_ce_labels_as_view(void) {
+	const float logits_values[] = {2.0f, 0.0f, 1.0f, 0.5f, 1.5f, -1.0f};
+	const int64_t all_label_values[] = {0, 1, 2, 1};
+	const int64_t fresh_label_values[] = {2, 1};
+	const struct tensor_slice_range last_two_rows[] = {{2, 4, 1}, {0, 1, 1}};
+	struct tensor *logits = make_f32(2, 3, logits_values);
+	struct tensor *all_labels = make_i64(4, 1, all_label_values);
+	struct tensor *fresh_labels = make_i64(2, 1, fresh_label_values);
+	struct tensor *loss_from_view = make_f32(1, 1, NULL);
+	struct tensor *loss_from_fresh = make_f32(1, 1, NULL);
+	REQUIRE_NOT_NULL(logits);
+	REQUIRE_NOT_NULL(all_labels);
+	REQUIRE_NOT_NULL(fresh_labels);
+	REQUIRE_NOT_NULL(loss_from_view);
+	REQUIRE_NOT_NULL(loss_from_fresh);
+
+	struct tensor *batch_labels = tensor_slice(all_labels, 2, last_two_rows); /* [[2], [1]] */
+	REQUIRE_NOT_NULL(batch_labels);
+	ASSERT_STATUS(tensor_softmax_cross_entropy_hard_labels(logits, batch_labels, loss_from_view, NULL), TENSOR_OK);
+	ASSERT_STATUS(tensor_softmax_cross_entropy_hard_labels(logits, fresh_labels, loss_from_fresh, NULL), TENSOR_OK);
+	ASSERT_EQ_FLOAT(at_f32(loss_from_view, 0, 0), at_f32(loss_from_fresh, 0, 0), 0.0);
+
+	tensor_free(batch_labels);
+	tensor_free(loss_from_fresh);
+	tensor_free(loss_from_view);
+	tensor_free(fresh_labels);
+	tensor_free(all_labels);
+	tensor_free(logits);
+}
+
+/* LOSS-08: soft targets whose row doesn't sum to 1 are rejected */
+static void test_softmax_ce_soft_rejects_bad_targets(void) {
+	const float target_values[] = {0.5f, 0.4f};
+	struct tensor *logits = tensor_init_zero(DATA_TYPE_FLOAT32, 2, (const size_t[]){1, 2});
+	struct tensor *targets = make_f32(1, 2, target_values);
+	struct tensor *loss = make_f32(1, 1, NULL);
+	REQUIRE_NOT_NULL(logits);
+	REQUIRE_NOT_NULL(targets);
+	REQUIRE_NOT_NULL(loss);
+	tensor_clear_error();
+	test_silence_errors();
+	ASSERT_STATUS(tensor_softmax_cross_entropy_soft_labels(logits, targets, loss, NULL), TENSOR_ERR_ARGUMENT);
+	test_restore_errors();
+	tensor_free(loss);
+	tensor_free(targets);
+	tensor_free(logits);
+}
+
+/* LOSS-09: tanh backward uses tanh's own output: grad * (1 - y^2) */
+static void test_tanh_backward(void) {
+	const float output_values[] = {0.0f, 0.5f};
+	struct tensor *output = make_f32(1, 2, output_values);
+	struct tensor *grad_out = tensor_init_fill_f32(2, (const size_t[]){1, 2}, 1.0f);
+	struct tensor *grad_in = tensor_init_zero(DATA_TYPE_FLOAT32, 2, (const size_t[]){1, 2});
+	REQUIRE_NOT_NULL(output);
+	REQUIRE_NOT_NULL(grad_out);
+	REQUIRE_NOT_NULL(grad_in);
+	ASSERT_STATUS(tensor_tanh_backward_add_to(output, grad_out, grad_in), TENSOR_OK);
+	const float expected[] = {1.0f, 0.75f};
+	assert_f32_2d(grad_in, expected, 1e-6);
+	tensor_free(grad_in);
+	tensor_free(grad_out);
+	tensor_free(output);
+}
+
+/* LOSS-10: relu backward passes the gradient only where the input was positive */
+static void test_relu_backward(void) {
+	const float input_values[] = {-1.0f, 2.0f};
+	struct tensor *input = make_f32(1, 2, input_values);
+	struct tensor *grad_out = tensor_init_fill_f32(2, (const size_t[]){1, 2}, 5.0f);
+	struct tensor *grad_in = tensor_init_zero(DATA_TYPE_FLOAT32, 2, (const size_t[]){1, 2});
+	REQUIRE_NOT_NULL(input);
+	REQUIRE_NOT_NULL(grad_out);
+	REQUIRE_NOT_NULL(grad_in);
+	ASSERT_STATUS(tensor_relu_backward_add_to(input, grad_out, grad_in), TENSOR_OK);
+	const float expected[] = {0.0f, 5.0f};
+	assert_f32_2d(grad_in, expected, 0.0);
+	tensor_free(grad_in);
+	tensor_free(grad_out);
+	tensor_free(input);
+}
+
+/* ============================== MISC: one-hot, argmax, count, sgd, item ============================== */
+
+/* MISC-01: one-hot, and an out-of-range label leaving the output untouched */
+static void test_one_hot(void) {
+	const int64_t label_values[] = {2, 0};
+	struct tensor *labels = make_i64(2, 1, label_values);
+	struct tensor *out = make_f32(2, 3, NULL);
+	REQUIRE_NOT_NULL(labels);
+	REQUIRE_NOT_NULL(out);
+	ASSERT_STATUS(tensor_one_hot_encode(labels, out), TENSOR_OK);
+	const float expected[] = {0, 0, 1, 1, 0, 0};
+	assert_f32_2d(out, expected, 0.0);
+
+	const int64_t bad_label_values[] = {3, 0};
+	struct tensor *bad_labels = make_i64(2, 1, bad_label_values);
+	REQUIRE_NOT_NULL(bad_labels);
+	ASSERT_STATUS(tensor_fill_in_place_f32(out, 7.0f), TENSOR_OK);
+	tensor_clear_error();
+	test_silence_errors();
+	ASSERT_STATUS(tensor_one_hot_encode(bad_labels, out), TENSOR_ERR_ARGUMENT);
+	test_restore_errors();
+	const float untouched[] = {7, 7, 7, 7, 7, 7};
+	assert_f32_2d(out, untouched, 0.0);
+
+	tensor_free(bad_labels);
+	tensor_free(out);
+	tensor_free(labels);
+}
+
+/* MISC-02: argmax writes through the output's strides (one column of a wider tensor) */
+static void test_argmax_into_strided_view(void) {
+	const float src_values[] = {1, 9, 3,  /* max at 1 */
+	                            7, 2, 5}; /* max at 0 */
+	const struct tensor_slice_range middle_column[] = {{0, 2, 1}, {1, 2, 1}};
+	struct tensor *src = make_f32(2, 3, src_values);
+	struct tensor *base = tensor_init_fill_i64(2, (const size_t[]){2, 3}, -9);
+	REQUIRE_NOT_NULL(src);
+	REQUIRE_NOT_NULL(base);
+	struct tensor *out = tensor_slice(base, 2, middle_column); /* [2, 1], strides {3, 1} */
+	REQUIRE_NOT_NULL(out);
+
+	ASSERT_STATUS(tensor_argmax_along_axis(src, 1, out), TENSOR_OK);
+	const int64_t expected[] = {-9, 1, -9, -9, 0, -9}; /* only the middle column changed */
+	assert_i64_2d(base, expected);
+
+	tensor_free(out);
+	tensor_free(base);
+	tensor_free(src);
+}
+
+/* MISC-03: argmax along axis 0 */
+static void test_argmax_axis_0(void) {
+	const float src_values[] = {1, 9, 5, 2, 3, 8};
+	struct tensor *src = make_f32(3, 2, src_values);
+	struct tensor *out = make_i64(1, 2, NULL);
+	REQUIRE_NOT_NULL(src);
+	REQUIRE_NOT_NULL(out);
+	ASSERT_STATUS(tensor_argmax_along_axis(src, 0, out), TENSOR_OK);
+	const int64_t expected[] = {1, 0}; /* column 0: 5 is largest; column 1: 9 */
+	assert_i64_2d(out, expected);
+	tensor_free(out);
+	tensor_free(src);
+}
+
+/* MISC-04: global argmax: first occurrence wins ties, positions in the view's own order */
+static void test_argmax_global(void) {
+	const float tie_values[] = {1, 5, 5, 2};
+	struct tensor *ties = make_f32(2, 2, tie_values);
+	REQUIRE_NOT_NULL(ties);
+	size_t position = 99;
+	ASSERT_STATUS(tensor_argmax_global(ties, &position), TENSOR_OK);
+	ASSERT_EQ_SIZE_T(position, 1);
+
+	const float values[] = {1, 2, 3, 9};
+	struct tensor *t = make_f32(2, 2, values);
+	REQUIRE_NOT_NULL(t);
+	struct tensor *transposed = tensor_transpose(t); /* [[1, 3], [2, 9]] */
+	REQUIRE_NOT_NULL(transposed);
+	ASSERT_STATUS(tensor_argmax_global(transposed, &position), TENSOR_OK);
+	ASSERT_EQ_SIZE_T(position, 3);
+
+	tensor_free(transposed);
+	tensor_free(t);
+	tensor_free(ties);
+}
+
+/* MISC-05: count_equal, with one side a view */
+static void test_count_equal(void) {
+	const int64_t prediction_values[] = {7, 2, 1};
+	const int64_t all_label_values[] = {7, 2, 4, 9};
+	const struct tensor_slice_range first_three_rows[] = {{0, 3, 1}, {0, 1, 1}};
+	struct tensor *predictions = make_i64(3, 1, prediction_values);
+	struct tensor *all_labels = make_i64(4, 1, all_label_values);
+	REQUIRE_NOT_NULL(predictions);
+	REQUIRE_NOT_NULL(all_labels);
+	struct tensor *labels = tensor_slice(all_labels, 2, first_three_rows);
+	REQUIRE_NOT_NULL(labels);
+
+	size_t count = 99;
+	ASSERT_STATUS(tensor_count_equal(predictions, labels, &count), TENSOR_OK);
+	ASSERT_EQ_SIZE_T(count, 2);
+
+	tensor_free(labels);
+	tensor_free(all_labels);
+	tensor_free(predictions);
+}
+
+/* MISC-06: sgd, plus its argument and dtype checks */
+static void test_sgd_update(void) {
+	const float param_values[] = {1.0f, 2.0f};
+	const float grad_values[] = {0.5f, 1.0f};
+	struct tensor *param = make_f32(1, 2, param_values);
+	struct tensor *grad = make_f32(1, 2, grad_values);
+	REQUIRE_NOT_NULL(param);
+	REQUIRE_NOT_NULL(grad);
+	ASSERT_STATUS(tensor_sgd_update(grad, 0.1f, param), TENSOR_OK);
+	const float expected[] = {0.95f, 1.9f};
+	assert_f32_2d(param, expected, 1e-6);
+
+	struct tensor *integer_param = make_i64(1, 2, NULL);
+	struct tensor *integer_grad = make_i64(1, 2, NULL);
+	REQUIRE_NOT_NULL(integer_param);
+	REQUIRE_NOT_NULL(integer_grad);
+	test_silence_errors();
+	tensor_clear_error();
+	ASSERT_STATUS(tensor_sgd_update(grad, 0.0f, param), TENSOR_ERR_ARGUMENT);
+	tensor_clear_error();
+	ASSERT_STATUS(tensor_sgd_update(integer_grad, 0.1f, integer_param), TENSOR_ERR_DTYPE);
+	test_restore_errors();
+
+	tensor_free(integer_grad);
+	tensor_free(integer_param);
+	tensor_free(grad);
+	tensor_free(param);
+}
+
+/* MISC-07: item reads a single element, and refuses the wrong shape or type */
+static void test_item(void) {
+	const float value[] = {3.5f};
+	struct tensor *single = make_f32(1, 1, value);
+	struct tensor *two = make_f32(2, 1, NULL);
+	struct tensor *integer_single = make_i64(1, 1, NULL);
+	REQUIRE_NOT_NULL(single);
+	REQUIRE_NOT_NULL(two);
+	REQUIRE_NOT_NULL(integer_single);
+
+	float result = 0.0f;
+	ASSERT_STATUS(tensor_item_f32(single, &result), TENSOR_OK);
+	ASSERT_EQ_FLOAT(result, 3.5f, 0.0);
+
+	test_silence_errors();
+	tensor_clear_error();
+	ASSERT_STATUS(tensor_item_f32(two, &result), TENSOR_ERR_SHAPE);
+	tensor_clear_error();
+	ASSERT_STATUS(tensor_item_f32(integer_single, &result), TENSOR_ERR_DTYPE);
+	test_restore_errors();
+
+	tensor_free(integer_single);
+	tensor_free(two);
+	tensor_free(single);
+}
+
+/* ============================== runner ============================== */
+
 void tensor_run_tests(void) {
+	/* HLP: helpers */
+	RUN_TEST(test_data_type_size);
+	RUN_TEST(test_data_type_is_floating);
 	RUN_TEST(test_calculate_strides);
 	RUN_TEST(test_calculate_total_elements);
 	RUN_TEST(test_calculate_total_elements_errors);
@@ -2089,18 +3903,82 @@ void tensor_run_tests(void) {
 	RUN_TEST(test_calculate_fans);
 	RUN_TEST(test_calculate_fans_rejects_zero_dim);
 	RUN_TEST(test_compute_broadcast_shape);
+	RUN_TEST(test_compute_broadcast_shape_zero_dims);
 	RUN_TEST(test_compute_broadcast_shape_conflict);
 	RUN_TEST(test_compute_expanded_strides);
-	RUN_TEST(test_compute_expanded_strides_conflict);
-	RUN_TEST(test_compute_broadcast_shape_zero_dims);
 	RUN_TEST(test_compute_expanded_tensor_strides);
+	RUN_TEST(test_compute_expanded_strides_conflict);
+	RUN_TEST(test_compute_matmul_shape);
+	RUN_TEST(test_compute_matmul_shape_errors);
 	RUN_TEST(test_index_advance);
 	RUN_TEST(test_index_to_offset);
 	RUN_TEST(test_is_tensor_contiguous);
-	RUN_TEST(test_gemm_2d_kernel);
+	RUN_TEST(test_is_tensor_contiguous_ignores_size_one_dims);
+	RUN_TEST(test_gemm_2d_kernel_f32);
+	/* CRE: creation */
+	RUN_TEST(test_init_both_dtypes);
+	RUN_TEST(test_init_zero_and_one);
+	RUN_TEST(test_init_fill);
+	RUN_TEST(test_init_eye);
+	RUN_TEST(test_init_rejects_byte_overflow);
+	RUN_TEST(test_init_rejects_unknown_dtype);
+	RUN_TEST(test_init_bias);
+	RUN_TEST(test_init_kaiming_uniform_range);
+	/* CPY: copies and fills */
+	RUN_TEST(test_clone_int64);
+	RUN_TEST(test_clone_of_transposed_view);
+	RUN_TEST(test_copy_to_rejects_dtype_mismatch);
+	RUN_TEST(test_copy_to_strided_destination);
+	RUN_TEST(test_fill_zero_and_one_in_place);
+	RUN_TEST(test_fill_f32_rejects_int64);
+	/* VIEW: views */
+	RUN_TEST(test_view_offsets_both_dtypes);
+	RUN_TEST(test_view_rejects_out_of_bounds);
+	RUN_TEST(test_reshape_rejects_non_contiguous);
+	RUN_TEST(test_expanded_view_is_read_only);
+	/* OPS: elementwise */
+	RUN_TEST(test_add_same_shape);
+	RUN_TEST(test_add_broadcast_bias);
+	RUN_TEST(test_add_int64_exact);
+	RUN_TEST(test_div_rejects_int64);
+	RUN_TEST(test_maximum_propagates_nan);
+	RUN_TEST(test_binary_rejects_mixed_dtypes);
+	RUN_TEST(test_relu_and_tanh);
+	RUN_TEST(test_unary_rejects_int64);
+	RUN_TEST(test_scalar_ops_allow_zero);
+	RUN_TEST(test_scalar_div_rejects_int64);
+	RUN_TEST(test_relu_on_transposed_view);
+	/* RED: reductions */
+	RUN_TEST(test_sum_all_both_dtypes);
+	RUN_TEST(test_sum_all_rejects_mixed_dtypes);
+	RUN_TEST(test_sum_along_axis);
+	RUN_TEST(test_sum_over_broadcast_axes);
+	/* MM: matmul */
+	RUN_TEST(test_matmul_and_add_to);
+	RUN_TEST(test_matmul_batched_shared_weight);
+	RUN_TEST(test_matmul_transposed_input);
+	RUN_TEST(test_matmul_rejects_aliasing);
+	/* LOSS: losses and activation backwards */
+	RUN_TEST(test_mse_forward_and_backward);
+	RUN_TEST(test_softmax_ce_hard_known_values);
+	RUN_TEST(test_softmax_ce_hard_matches_soft);
+	RUN_TEST(test_softmax_ce_rejects_negative_label);
+	RUN_TEST(test_softmax_ce_labels_as_view);
+	RUN_TEST(test_softmax_ce_soft_rejects_bad_targets);
+	RUN_TEST(test_tanh_backward);
+	RUN_TEST(test_relu_backward);
+	/* MISC: one-hot, argmax, count, sgd, item */
+	RUN_TEST(test_one_hot);
+	RUN_TEST(test_argmax_into_strided_view);
+	RUN_TEST(test_argmax_axis_0);
+	RUN_TEST(test_argmax_global);
+	RUN_TEST(test_count_equal);
+	RUN_TEST(test_sgd_update);
+	RUN_TEST(test_item);
 }
 
 #endif /* TENSOR_CORE_TEST */
+
 /* ------------------------------------------------------------------------------------------------------------------------ */
 /* ------------------------------------------------------------------------------------------------------------------------ */
 /* ------------------------------------------------------------------------------------------------------------------------ */
