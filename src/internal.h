@@ -39,12 +39,14 @@ struct tensor {
 	tensor_flag flags;
 };
 
-struct tensor_indices {
-	size_t *data_ptr;
-	size_t n_elements;
-	size_t ndims;
-	size_t dims[MAX_DIMS];
-};
+/* asserts dtype == FLOAT32 and returns a pointer by casting data_ptr to the correct data type */
+float *tensor_f32(const struct tensor *t);
+/* asserts dtype == INT64 and returns a pointer by casting data_ptr to the correct data type */
+int64_t *tensor_i64(const struct tensor *t);
+/* find the corresponding size value of a data type */
+size_t tensor_data_type_size(enum tensor_data_type type);
+/* find whether a tensor has a float data type */
+bool tensor_data_type_is_floating(enum tensor_data_type type);
 
 void tensor_error_report(enum tensor_status, const char *file, size_t line, const char *func, const char *fmt, ...) __attribute__((format(printf, 5, 6)));
 
@@ -53,6 +55,8 @@ enum node_operation {
 	NODE_OP_ADD,
 	NODE_OP_MATMUL,
 	NODE_OP_RELU,
+	NODE_OP_TANH,
+	NODE_OP_MSE,
 	NODE_OP_SOFTMAX_CE_HARD_LABELS,
 	NODE_OP_SOFTMAX_CE_SOFT_LABELS,
 };
