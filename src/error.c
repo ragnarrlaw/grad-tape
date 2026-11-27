@@ -58,6 +58,8 @@ const char *tensor_status_name(enum tensor_status status) {
 		return "NOT_IMPLEMENTED";
 	case TENSOR_ERR_INTERNAL:
 		return "INTERNAL";
+	case TENSOR_ERR_DTYPE:
+		return "DATA_TYPE";
 	default:
 		return "UNKNOWN";
 	}
@@ -131,6 +133,7 @@ void test_tensor_error_status_name(void) {
 	ASSERT_EQ_STRING(tensor_status_name(TENSOR_ERR_IO), "INPUT-OUTPUT");
 	ASSERT_EQ_STRING(tensor_status_name(TENSOR_ERR_NOT_IMPLEMENTED), "NOT_IMPLEMENTED");
 	ASSERT_EQ_STRING(tensor_status_name(TENSOR_ERR_INTERNAL), "INTERNAL");
+	ASSERT_EQ_STRING(tensor_status_name(TENSOR_ERR_DTYPE), "DATA_TYPE");
 	ASSERT_EQ_STRING(tensor_status_name(100), "UNKNOWN");
 }
 
