@@ -2,6 +2,7 @@
 #include "lib.h"
 #include <stdarg.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 
 #define COLOR_RED "\x1b[31m"
@@ -74,7 +75,7 @@ bool test_tensor_matches(
     const struct tensor *t,
     size_t expected_ndims, 
     const size_t *expected_dims,
-    const float *expected_values,
+    const void *expected_values,
     float tolerance
 ) {
 	// clang-format on
@@ -105,10 +106,28 @@ bool test_tensor_matches(
 		for (size_t j = t->ndims; j-- > 0;) {
 			tmp += idx[j] * t->strides[j];
 		}
-		if (!(fabs((t->data_ptr[tmp]) - (expected_values[idx_flat])) <= ((tolerance) * (1 + fabs((expected_values[idx_flat])))))) {
-			test_fail(file, function, line, "tensor assert failed, floating point number comparison failed, expected: %.9g +/- %.9g, got: %.9g", expected_values[idx_flat], ((tolerance) * (1 + fabs((expected_values[idx_flat])))), t->data_ptr[tmp]);
-			all_match = false;
-			max_mismatch_times--;
+		switch (t->dtype) {
+		case DATA_TYPE_FLOAT32: {
+			float *t_data_ptr = (float *)t->data_ptr;
+			float *expected_values_ptr = (float *)expected_values;
+			if (!(fabs((t_data_ptr[tmp]) - (expected_values_ptr[idx_flat])) <= ((tolerance) * (1 + fabs((expected_values_ptr[idx_flat])))))) {
+				test_fail(file, function, line, "tensor assert failed, floating point number comparison failed, expected: %.9g +/- %.9g, got: %.9g", expected_values_ptr[idx_flat], ((tolerance) * (1 + fabs((expected_values_ptr[idx_flat])))), t_data_ptr[tmp]);
+				all_match = false;
+				max_mismatch_times--;
+			}
+		}; break;
+		case DATA_TYPE_INT64: {
+			int64_t *t_data_ptr = (int64_t *)t->data_ptr;
+			int64_t *expected_values_ptr = (int64_t *)expected_values;
+			if (t_data_ptr[tmp] != expected_values_ptr[idx_flat]) {
+				test_fail(file, function, line, "tensor assert failed, floating point number comparison failed, expected: %ld, got: %ld", expected_values_ptr[idx_flat], t_data_ptr[tmp]);
+				all_match = false;
+				max_mismatch_times--;
+			}
+		}
+
+		default:
+			break;
 		}
 		for (size_t j = t->ndims; j-- > 0;) {
 			idx[j]++;
