@@ -17,6 +17,7 @@ struct tape;
 struct node;
 struct tensor_error;
 struct tensor_info;
+struct model;
 
 enum tensor_unary_op_type {
 	TENSOR_UNARY_OP_SQUARE,
@@ -93,6 +94,8 @@ enum tensor_status tape_add_node(struct tape *t, struct node *n);
 void tape_reset(struct tape *t);
 void tape_free(struct tape *t);
 enum tensor_status tape_backward(struct tape *t, struct node *loss);
+
+float model_grad_check_f32(struct rand_state *rs, float eps, enum tensor_binary_op_type op);
 
 struct node *node_init(void);
 struct node *node_init_param(struct tensor *value);

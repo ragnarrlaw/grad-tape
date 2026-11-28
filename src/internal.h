@@ -79,6 +79,8 @@ struct tape {
 
 enum tensor_status compute_matmul_shape(const struct tensor *a, const struct tensor *b, size_t *out_ndims, size_t *out_dims);
 
+struct model {};
+
 #if defined(__GNUC__) || defined(__clang__)
 #define TENSOR_UNLIKELY(x) __builtin_expect(!!(x), 0)
 #else
