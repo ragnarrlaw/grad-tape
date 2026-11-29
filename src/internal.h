@@ -79,7 +79,18 @@ struct tape {
 
 enum tensor_status compute_matmul_shape(const struct tensor *a, const struct tensor *b, size_t *out_ndims, size_t *out_dims);
 
-struct model {};
+// this tracks a single parameter with a name, a pointer to it's nodes and it's index on the list of paramters list in the model
+struct parameter_entry {
+	struct node *parameter;
+	size_t node_index;
+	char name[PARAMETER_NAME_LENGTH];
+};
+
+struct model {
+	struct parameter_entry *parameters; // every parameter, in order of creation, the model owns them - freed when the model is freed
+	size_t parameter_count;
+	size_t parameter_capacity;
+};
 
 #if defined(__GNUC__) || defined(__clang__)
 #define TENSOR_UNLIKELY(x) __builtin_expect(!!(x), 0)

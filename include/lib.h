@@ -8,6 +8,7 @@
 #define MAX_DIMS 8
 #define MAX_NUMBER_OF_INPUTS_PER_NODE 4
 #define TENSOR_ERROR_MESSAGE_LENGTH 1024
+#define PARAMETER_NAME_LENGTH 256
 
 struct rand_state;
 struct storage;
@@ -18,6 +19,18 @@ struct node;
 struct tensor_error;
 struct tensor_info;
 struct model;
+
+struct rand_state *rng_from_seed(uint64_t seed);
+struct rand_state *rng_from_entropy(void);
+void rng_free(struct rand_state *ptr);
+uint64_t rng_next_u64(struct rand_state *r);
+uint32_t rng_next_u32(struct rand_state *r);
+float rng_next_f32(struct rand_state *r);
+uint32_t rng_uniform_int(struct rand_state *r, uint32_t n);
+void rng_normal_f32(struct rand_state *r, float mean, float stddev, float *out_1, float *out_2);
+void rng_linear_block_fill_uniform_f32(struct rand_state *r, float *dst, size_t n, float a, float b);
+void rng_linear_block_fill_normal_f32(struct rand_state *r, float *dst, size_t n, float mean, float stddev);
+void rng_shuffle_float_array(struct rand_state *r, float *arr, size_t n);
 
 enum tensor_unary_op_type {
 	TENSOR_UNARY_OP_SQUARE,
@@ -95,6 +108,19 @@ void tape_reset(struct tape *t);
 void tape_free(struct tape *t);
 enum tensor_status tape_backward(struct tape *t, struct node *loss);
 
+typedef struct node *(*loss_op_fn)(struct tape *tape, struct node *prediction, struct node *target);
+
+struct model *model_init(void);
+void model_free(struct model *model);
+struct node *model_add_parameter(struct model *model, const char *name, struct tensor *value);
+size_t model_parameter_count(const struct model *model);
+struct node *model_parameter_at(const struct model *model, size_t index); // for loops - zero-grad, SGD, the checker
+enum tensor_status model_zero_grad(struct model *model);
+// users have to design their own forward functions
+
+enum tensor_status linear_init(struct model *model, struct rand_state *rng, size_t in, size_t out, const char *name, struct node **weight_out, struct node **bias_out);
+struct node *linear_forward(struct tape *tape, struct node *weight, struct node *bias, struct node *x);
+
 float model_grad_check_f32(struct rand_state *rs, float eps, enum tensor_binary_op_type op);
 
 struct node *node_init(void);
@@ -113,18 +139,6 @@ struct node *node_op_softmax_cross_entropy_soft_labels(struct tape *t, struct no
 struct node *node_op_mse(struct tape *t, struct node *y_hat, struct node *y); // y_hat is the prediction
 enum tensor_status node_zero_grad(struct node *param);
 enum tensor_status node_sgd_step(struct node *param, float learning_rate);
-
-struct rand_state *rng_from_seed(uint64_t seed);
-struct rand_state *rng_from_entropy(void);
-void rng_free(struct rand_state *ptr);
-uint64_t rng_next_u64(struct rand_state *r);
-uint32_t rng_next_u32(struct rand_state *r);
-float rng_next_f32(struct rand_state *r);
-uint32_t rng_uniform_int(struct rand_state *r, uint32_t n);
-void rng_normal_f32(struct rand_state *r, float mean, float stddev, float *out_1, float *out_2);
-void rng_linear_block_fill_uniform_f32(struct rand_state *r, float *dst, size_t n, float a, float b);
-void rng_linear_block_fill_normal_f32(struct rand_state *r, float *dst, size_t n, float mean, float stddev);
-void rng_shuffle_float_array(struct rand_state *r, float *arr, size_t n);
 
 enum tensor_data_type tensor_dtype(const struct tensor *t);
 size_t tensor_nelements(const struct tensor *t);
