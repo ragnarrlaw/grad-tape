@@ -13,7 +13,8 @@
  * Model owns the parameters and the list it frees the parameters when the model is freed.
  * */
 
-struct model *model_init(void) {
+struct model *model_init(enum tensor_data_type dtype) {
+  CHECK_OR_RETURN_NULL(tensor_data_type_is_floating(dtype) == true, TENSOR_ERR_DTYPE, "model data type must be a floating point data type");
 	struct parameter_entry *list = (struct parameter_entry *)calloc(10, sizeof(struct parameter_entry));
 	CHECK_OR_RETURN_NULL(list != NULL, TENSOR_ERR_ALLOC, "model allocation failed cannot allocate parameter entries for the model of size, %zu bytes", 10 * sizeof(struct parameter_entry));
 	struct model *m = (struct model *)calloc(1, sizeof(struct model));
@@ -24,6 +25,7 @@ struct model *model_init(void) {
 	m->parameter_count = 0;
 	m->parameter_capacity = 10;
 	m->parameters = list;
+  m->dtype = dtype;
 	return m;
 }
 
@@ -43,6 +45,7 @@ struct node *model_add_parameter(struct model *model, const char *name, struct t
 	CHECK_OR_RETURN_NULL(model != NULL, TENSOR_ERR_ARGUMENT, "input model set to NULL");
 	CHECK_OR_RETURN_NULL(name != NULL, TENSOR_ERR_ARGUMENT, "input parameter name set to NULL");
 	CHECK_OR_RETURN_NULL(value != NULL, TENSOR_ERR_ARGUMENT, "input tensor value set to NULL");
+	CHECK_OR_RETURN_NULL(value->dtype == model->dtype, TENSOR_ERR_DTYPE, "input tensor and the model have different data types model: %d, tensor %d", (int)model->dtype, (int)value->dtype);
 	for (size_t i = 0; i < model->parameter_count; i++) {
 		CHECK_OR_RETURN_NULL(strcmp(model->parameters[i].name, name) != 0, TENSOR_ERR_ARGUMENT, "there exists a parameter with the same name in the parameter list at index %zu, with %s", i, model->parameters[i].name);
 	}
@@ -67,6 +70,12 @@ struct node *model_add_parameter(struct model *model, const char *name, struct t
 	return n_param;
 }
 
+enum tensor_status model_datatype(const struct model *model, enum tensor_data_type *dtype) {
+	CHECK_OR_RETURN_STATUS(model != NULL, TENSOR_ERR_ARGUMENT, "input model set to NULL");
+	*dtype = model->dtype;
+  return TENSOR_OK;
+}
+
 size_t model_parameter_count(const struct model *model) {
 	CHECK_OR_RETURN_VALUE(model != NULL, TENSOR_ERR_ARGUMENT, 0, "input model set to NULL");
 	return model->parameter_count;
@@ -86,8 +95,3 @@ enum tensor_status model_zero_grad(struct model *model) {
 	}
 	return TENSOR_OK;
 }
-
-// some helper functions
-enum tensor_status linear_init(struct model *model, struct rand_state *rng, size_t in, size_t out, const char *name, struct node **weight_out, struct node **bias_out);
-
-struct node *linear_forward(struct tape *tape, struct node *weight, struct node *bias, struct node *x);
