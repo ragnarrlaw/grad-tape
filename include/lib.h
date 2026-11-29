@@ -108,18 +108,24 @@ void tape_reset(struct tape *t);
 void tape_free(struct tape *t);
 enum tensor_status tape_backward(struct tape *t, struct node *loss);
 
+// a loss node op- every loss has this shape
 typedef struct node *(*loss_op_fn)(struct tape *tape, struct node *prediction, struct node *target);
 
-struct model *model_init(void);
-void model_free(struct model *model);
-struct node *model_add_parameter(struct model *model, const char *name, struct tensor *value);
-size_t model_parameter_count(const struct model *model);
-struct node *model_parameter_at(const struct model *model, size_t index); // for loops - zero-grad, SGD, the checker
-enum tensor_status model_zero_grad(struct model *model);
+// "build one forward pass with its loss on this tape" - what training and the gradient checker call
+typedef struct node *(*loss_fn)(void *context, struct tape *tape);
+
+struct model *model_init(enum tensor_data_type dtype);
+void model_free(struct model *m);
+enum tensor_status model_rollback(struct model *m, size_t mark);
+struct node *model_add_parameter(struct model *m, const char *name, struct tensor *value);
+enum tensor_status model_datatype(const struct model *m, enum tensor_data_type *dtype);
+size_t model_parameter_count(const struct model *m);
+struct node *model_parameter_at(const struct model *m, size_t index); // for loops - zero-grad, SGD, the checker
+enum tensor_status model_zero_grad(struct model *m);
 // users have to design their own forward functions
 
-enum tensor_status linear_init(struct model *model, struct rand_state *rng, size_t in, size_t out, const char *name, struct node **weight_out, struct node **bias_out);
-struct node *linear_forward(struct tape *tape, struct node *weight, struct node *bias, struct node *x);
+enum tensor_status linear_init_param(struct model *m, struct rand_state *rs, size_t in, size_t out, const char *name, struct node **weight_out, struct node **bias_out);
+struct node *linear_apply(struct tape *t, struct node *weight, struct node *bias, struct node *x);
 
 float model_grad_check_f32(struct rand_state *rs, float eps, enum tensor_binary_op_type op);
 

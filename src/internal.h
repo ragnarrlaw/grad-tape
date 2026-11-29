@@ -87,6 +87,7 @@ struct parameter_entry {
 };
 
 struct model {
+	enum tensor_data_type dtype;
 	struct parameter_entry *parameters; // every parameter, in order of creation, the model owns them - freed when the model is freed
 	size_t parameter_count;
 	size_t parameter_capacity;
@@ -166,3 +167,4 @@ struct model {
 	} while (0)
 
 #endif // !INTERNAL_H
+
