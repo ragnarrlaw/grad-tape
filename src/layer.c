@@ -1,7 +1,6 @@
 #include "internal.h"
 #include "lib.h"
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #define LINEAR_NDIMS 2
@@ -15,8 +14,6 @@ enum tensor_status linear_init_param(struct model *m, struct rand_state *rs, siz
 	CHECK_OR_RETURN_STATUS(out > 0, TENSOR_ERR_ARGUMENT, "input output features must be greater than zero");
 	CHECK_OR_RETURN_STATUS(weight_out != NULL, TENSOR_ERR_ARGUMENT, "input weight out node is set to NULL");
 	CHECK_OR_RETURN_STATUS(bias_out != NULL, TENSOR_ERR_ARGUMENT, "input bias out node is set to NULL");
-	CHECK_OR_RETURN_STATUS(*weight_out == NULL, TENSOR_ERR_ARGUMENT, "input weight out node reference is not NULL, potential override");
-	CHECK_OR_RETURN_STATUS(*bias_out == NULL, TENSOR_ERR_ARGUMENT, "input bias out node reference is not NULL, potential override");
 
 	char weight_name[PARAMETER_NAME_LENGTH];
 	const int w_written = snprintf(weight_name, sizeof(weight_name), "%s.weight", name);
@@ -71,8 +68,12 @@ struct node *linear_apply(struct tape *t, struct node *weight, struct node *bias
 	CHECK_OR_RETURN_NULL(t != NULL, TENSOR_ERR_ARGUMENT, "input tape is set to NULL");
 	CHECK_OR_RETURN_NULL(weight != NULL, TENSOR_ERR_ARGUMENT, "input weight is set to NULL");
 	CHECK_OR_RETURN_NULL(bias != NULL, TENSOR_ERR_ARGUMENT, "input bias is set to NULL");
+	CHECK_OR_RETURN_NULL(weight->value != NULL, TENSOR_ERR_ARGUMENT, "input weight's value tensor is set to NULL");
+	CHECK_OR_RETURN_NULL(bias->value != NULL, TENSOR_ERR_ARGUMENT, "input bias's value tensor is set to NULL");
 	CHECK_OR_RETURN_NULL(x != NULL, TENSOR_ERR_ARGUMENT, "inputs for the linear layer is set to NULL");
 	CHECK_OR_RETURN_NULL(weight->value->ndims == 2 && bias->value->ndims == 2 && weight->value->dims[weight->value->ndims - 1] == bias->value->dims[bias->value->ndims - 1], TENSOR_ERR_SHAPE, "mismatch between the weights dimensions and the bias dimensions, weight and bias must be 2 dimensional and weight must have [in, out] and bias must have [1, out] as dimensions");
+	CHECK_OR_RETURN_NULL(bias->value->dims[0] == 1, TENSOR_ERR_SHAPE, "input bias contains a value tensor with batch dimension greater than one, the shape of bias should be [1, number of neurons], got: [%zu, %zu]", bias->value->dims[0], bias->value->dims[1]);
+	CHECK_OR_RETURN_NULL(bias->value->dims[1] == weight->value->dims[1], TENSOR_ERR_SHAPE, "dimension mismatch, weight's value tensor out features don't match bias's value tensors out featueres, weights dims[1]: %zu, bias dims[1]: %zu", weight->value->dims[1], bias->value->dims[1]);
 	struct node *im = node_op_matmul(t, x, weight);
 	if (im == NULL) {
 		return NULL;
