@@ -1,9 +1,11 @@
 #include "internal.h"
 #include "lib.h"
+#include <math.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
+
+#define MODEL_INITIAL_CAPACITY 10
 
 /**
  * A model by definition is the architecture plus the parameters.
@@ -15,7 +17,7 @@
 
 struct model *model_init(enum tensor_data_type dtype) {
 	CHECK_OR_RETURN_NULL(tensor_data_type_is_floating(dtype) == true, TENSOR_ERR_DTYPE, "model data type must be a floating point data type");
-	struct parameter_entry *list = (struct parameter_entry *)calloc(10, sizeof(struct parameter_entry));
+	struct parameter_entry *list = (struct parameter_entry *)calloc(MODEL_INITIAL_CAPACITY, sizeof(struct parameter_entry));
 	CHECK_OR_RETURN_NULL(list != NULL, TENSOR_ERR_ALLOC, "model allocation failed cannot allocate parameter entries for the model of size, %zu bytes", 10 * sizeof(struct parameter_entry));
 	struct model *m = (struct model *)calloc(1, sizeof(struct model));
 	if (m == NULL) {
@@ -23,7 +25,7 @@ struct model *model_init(enum tensor_data_type dtype) {
 		SET_ERROR_AND_RETURN_VALUE(TENSOR_ERR_ALLOC, NULL, "model allocation failed cannot allocate memory of size, %zu bytes", sizeof(struct model));
 	}
 	m->parameter_count = 0;
-	m->parameter_capacity = 10;
+	m->parameter_capacity = MODEL_INITIAL_CAPACITY;
 	m->parameters = list;
 	m->dtype = dtype;
 	return m;
@@ -51,7 +53,6 @@ enum tensor_status model_rollback(struct model *m, size_t mark) {
 		node_free(m->parameters[i].parameter);
 		m->parameters[i].name[0] = '\0';
 		m->parameters[i].parameter = NULL;
-		m->parameters[i].node_index = 0;
 	}
 	m->parameter_count = mark;
 	return TENSOR_OK;
@@ -84,7 +85,6 @@ struct node *model_add_parameter(struct model *m, const char *name, struct tenso
 	size_t param_index = m->parameter_count++;
 	memcpy(m->parameters[param_index].name, name, length + 1);
 	m->parameters[param_index].parameter = n_param;
-	m->parameters[param_index].node_index = param_index;
 	return n_param;
 }
 
@@ -107,9 +107,24 @@ struct node *model_parameter_at(const struct model *m, size_t index) {
 }
 
 enum tensor_status model_zero_grad(struct model *m) {
-	CHECK_OR_RETURN_STATUS(m != NULL, TENSOR_ERR_ARGUMENT, 0, "input model set to NULL");
+	CHECK_OR_RETURN_STATUS(m != NULL, TENSOR_ERR_ARGUMENT, "input model set to NULL");
 	for (size_t i = m->parameter_count; i-- > 0;) {
-		node_zero_grad(m->parameters[i].parameter);
+		enum tensor_status s = node_zero_grad(m->parameters[i].parameter);
+		if (s != TENSOR_OK) {
+			return s;
+		}
+	}
+	return TENSOR_OK;
+}
+
+enum tensor_status model_sgd_update(struct model *m, double learning_rate) {
+	CHECK_OR_RETURN_STATUS(m != NULL, TENSOR_ERR_ARGUMENT, "input model set to NULL");
+	CHECK_OR_RETURN_STATUS(learning_rate > 0 && isfinite(learning_rate), TENSOR_ERR_ARGUMENT, "learning rate must be positive and finite");
+	for (size_t i = m->parameter_count; i-- > 0;) {
+		enum tensor_status s = node_sgd_step(m->parameters[i].parameter, learning_rate);
+		if (s != TENSOR_OK) {
+			return s;
+		}
 	}
 	return TENSOR_OK;
 }
