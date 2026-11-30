@@ -13,7 +13,7 @@ struct tape *tape_init(size_t capacity) {
 	t->list = (struct node **)calloc(capacity, sizeof(struct node *));
 	if (t->list == NULL) {
 		free(t);
-		SET_ERROR_AND_RETURN_VALUE(TENSOR_ERR_ALLOC, NULL, "tape with capacity %zu of size %zu bytes cannot be allocated, memory allocation failed", capacity, capacity * sizeof(struct node));
+		SET_ERROR_AND_RETURN_VALUE(TENSOR_ERR_ALLOC, NULL, "tape with capacity %zu of size %zu bytes cannot be allocated, memory allocation failed", capacity, capacity * sizeof(struct node *));
 	}
 
 	t->capacity = capacity;
@@ -577,12 +577,15 @@ enum tensor_status tape_backward(struct tape *t, struct node *loss) {
 	CHECK_OR_RETURN_STATUS(loss->value != NULL, TENSOR_ERR_ARGUMENT, "value of the loss node values is set to NULL");
 
 	if (loss->requires_grad == false) {
-		struct tensor *loss_grads = tensor_init_one(loss->value->dtype, loss->value->ndims, loss->value->dims);
-		if (loss_grads == NULL) {
-			return TENSOR_ERR_ALLOC;
-		}
-		loss->gradient = loss_grads;
+		// if the loss doesn't require grads then it's parents don't either so no point of running the loop
+		// check how the allocate gradients per node op is decided, only allocate gradients for a node if it's
+		// parents require gradients.
+		return TENSOR_OK;
 	} else {
+		// otherwise the loss is the last node of the chain of operations and it has no children
+		// so on gradient of the output, when by the laws of calculus and differentiating by itself results in one
+		// this happens because our loss functions currently use mean reduction resulting in a single value for the loss
+		INTERNAL_ASSERT(loss->gradient != NULL, "a node that requires grad has no gradient tensor");
 		enum tensor_status s = tensor_fill_one_in_place(loss->gradient);
 		if (s != TENSOR_OK) {
 			return s;
@@ -686,7 +689,7 @@ enum tensor_status tape_backward(struct tape *t, struct node *loss) {
 		case NODE_OP_LEAF: {
 		}; break;
 		default: {
-			return TENSOR_ERR_NOT_IMPLEMENTED;
+			SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_NOT_IMPLEMENTED, "no backward rule for op %d", (int)n->op);
 		}
 		}
 	}
@@ -705,7 +708,7 @@ enum tensor_status node_zero_grad(struct node *param) {
 }
 
 /* value -= learning_rate × grad */
-enum tensor_status node_sgd_step(struct node *param, float learning_rate) {
+enum tensor_status node_sgd_step(struct node *param, double learning_rate) {
 	CHECK_OR_RETURN_STATUS(param != NULL, TENSOR_ERR_ARGUMENT, "node with the parameter values is set to NULL");
 	CHECK_OR_RETURN_STATUS(learning_rate > 0 && isfinite(learning_rate), TENSOR_ERR_ARGUMENT, "learning rate must be positive and finite");
 	if (param->requires_grad == false) {
