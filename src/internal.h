@@ -71,18 +71,25 @@ struct node {
 	struct tensor *saved;
 };
 
+/** only tape and the model are the sole owners of the nodes, to avoid double free scenarios these constructors and destructor kept private */
+struct node *node_init_param(struct tensor *value);
+struct node *node_init(void);
+void node_free(struct node *n);
+
 struct tape {
 	struct node **list;
 	size_t length;
 	size_t capacity;
 };
 
+// only tape and the model are the sole owners of the nodes, to avoid double free scenarios this constructor is kept private
+enum tensor_status tape_add_node(struct tape *t, struct node *n);
+
 enum tensor_status compute_matmul_shape(const struct tensor *a, const struct tensor *b, size_t *out_ndims, size_t *out_dims);
 
-// this tracks a single parameter with a name, a pointer to it's nodes and it's index on the list of paramters list in the model
+// this tracks a single parameter with a name, a pointer to it's nodes and it's index on the list of parameters list in the model
 struct parameter_entry {
 	struct node *parameter;
-	size_t node_index;
 	char name[PARAMETER_NAME_LENGTH];
 };
 
@@ -167,4 +174,3 @@ struct model {
 	} while (0)
 
 #endif // !INTERNAL_H
-
