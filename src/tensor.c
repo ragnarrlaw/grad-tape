@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <tgmath.h>
@@ -2076,7 +2077,7 @@ enum tensor_status tensor_argmax_global(const struct tensor *src, size_t *index_
 	} while (0)
 
 // param -= learning_rate * grad, in place
-enum tensor_status tensor_sgd_update(const struct tensor *grad, float learning_rate, struct tensor *param) {
+enum tensor_status tensor_sgd_update(const struct tensor *grad, double learning_rate, struct tensor *param) {
 	CHECK_OR_RETURN_STATUS(grad != NULL, TENSOR_ERR_ARGUMENT, "gradient tensor set to NULL");
 	CHECK_OR_RETURN_STATUS(param != NULL, TENSOR_ERR_ARGUMENT, "parameter tensor set to NULL");
 	CHECK_OR_RETURN_STATUS(isfinite(learning_rate) && learning_rate > 0.0f, TENSOR_ERR_ARGUMENT, "learning rate must be positive and finite, got %g", (double)learning_rate);
@@ -2099,6 +2100,62 @@ enum tensor_status tensor_sgd_update(const struct tensor *grad, float learning_r
 }
 
 #undef SGD_UPDATE_LOOP
+
+enum tensor_status tensor_get_flat_f32(const struct tensor *t, size_t flat_index, float *value_out) {
+	CHECK_OR_RETURN_STATUS(t != NULL, TENSOR_ERR_ARGUMENT, "input tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(value_out != NULL, TENSOR_ERR_ARGUMENT, "output value set to NULL");
+	CHECK_OR_RETURN_STATUS(t->n_elements > flat_index, TENSOR_ERR_ARGUMENT, "input flat index is out of bounds, tensor has elements: %zu, index: %zu", t->n_elements, flat_index);
+	CHECK_OR_RETURN_STATUS(t->dtype == DATA_TYPE_FLOAT32, TENSOR_ERR_DTYPE, "input tensor is of a different data type, required %d got: %d", (int)DATA_TYPE_FLOAT32, (int)t->dtype);
+	size_t idx[MAX_DIMS] = {0};
+	unroll_flat_index(flat_index, t->ndims, t->dims, idx);
+	size_t offset = index_to_offset(t->ndims, t->strides, idx);
+	float *data_ptr = tensor_f32(t);
+	*value_out = data_ptr[offset];
+	return TENSOR_OK;
+}
+
+enum tensor_status tensor_set_flat_f32(struct tensor *t, size_t flat_index, float value) {
+	CHECK_OR_RETURN_STATUS(t != NULL, TENSOR_ERR_ARGUMENT, "input tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(t->dtype == DATA_TYPE_FLOAT32, TENSOR_ERR_DTYPE, "input tensor is of a different data type, required %d got: %d", (int)DATA_TYPE_FLOAT32, (int)t->dtype);
+	CHECK_OR_RETURN_STATUS(t->n_elements > flat_index, TENSOR_ERR_ARGUMENT, "input flat index is out of bounds, tensor has elements: %zu, index: %zu", t->n_elements, flat_index);
+	for (size_t i = 0; i < t->ndims; i++) {
+		CHECK_OR_RETURN_STATUS(t->strides[i] != 0, TENSOR_ERR_LAYOUT, "tensor is an expanded view, cannot write to it");
+	}
+	size_t idx[MAX_DIMS] = {0};
+	unroll_flat_index(flat_index, t->ndims, t->dims, idx);
+	size_t offset = index_to_offset(t->ndims, t->strides, idx);
+	float *data_ptr = tensor_f32(t);
+	data_ptr[offset] = value;
+	return TENSOR_OK;
+}
+
+enum tensor_status tensor_get_flat_i64(const struct tensor *t, size_t flat_index, int64_t *value_out) {
+	CHECK_OR_RETURN_STATUS(t != NULL, TENSOR_ERR_ARGUMENT, "input tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(value_out != NULL, TENSOR_ERR_ARGUMENT, "output value set to NULL");
+	CHECK_OR_RETURN_STATUS(t->dtype == DATA_TYPE_INT64, TENSOR_ERR_DTYPE, "input tensor is of a different data type, required %d got: %d", (int)DATA_TYPE_INT64, (int)t->dtype);
+	CHECK_OR_RETURN_STATUS(t->n_elements > flat_index, TENSOR_ERR_ARGUMENT, "input flat index is out of bounds, tensor has elements: %zu, index: %zu", t->n_elements, flat_index);
+	size_t idx[MAX_DIMS] = {0};
+	unroll_flat_index(flat_index, t->ndims, t->dims, idx);
+	size_t offset = index_to_offset(t->ndims, t->strides, idx);
+	int64_t *data_ptr = tensor_i64(t);
+	*value_out = data_ptr[offset];
+	return TENSOR_OK;
+}
+
+enum tensor_status tensor_set_flat_i64(struct tensor *t, size_t flat_index, int64_t value) {
+	CHECK_OR_RETURN_STATUS(t != NULL, TENSOR_ERR_ARGUMENT, "input tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(t->n_elements > flat_index, TENSOR_ERR_ARGUMENT, "input flat index is out of bounds, tensor has elements: %zu, index: %zu", t->n_elements, flat_index);
+	CHECK_OR_RETURN_STATUS(t->dtype == DATA_TYPE_INT64, TENSOR_ERR_DTYPE, "input tensor is of a different data type, required %d got: %d", (int)DATA_TYPE_INT64, (int)t->dtype);
+	for (size_t i = 0; i < t->ndims; i++) {
+		CHECK_OR_RETURN_STATUS(t->strides[i] != 0, TENSOR_ERR_LAYOUT, "tensor is an expanded view, cannot write to it");
+	}
+	size_t idx[MAX_DIMS] = {0};
+	unroll_flat_index(flat_index, t->ndims, t->dims, idx);
+	size_t offset = index_to_offset(t->ndims, t->strides, idx);
+	int64_t *data_ptr = tensor_i64(t);
+	data_ptr[offset] = value;
+	return TENSOR_OK;
+}
 
 /* ------------------------------------------------------------------------------------------------------------------------ */
 /* ------------------------------------------------------------------------------------------------------------------------ */
@@ -3436,8 +3493,8 @@ static void test_matmul_and_add_to(void) {
 static void test_matmul_batched_shared_weight(void) {
 	const size_t a_dims[] = {2, 2, 3};
 	const size_t out_dims[] = {2, 2, 2};
-	const float a_values[] = {1, 2, 3, 4, 5, 6,  /* batch 0 */
-	                          1, 1, 1, 1, 1, 1}; /* batch 1 */
+	const float a_values[] = {1, 2, 3, 4, 5, 6,	 /* batch 0 */
+							  1, 1, 1, 1, 1, 1}; /* batch 1 */
 	const float b_values[] = {7, 8, 9, 10, 11, 12};
 	struct tensor *a = tensor_init(DATA_TYPE_FLOAT32, 3, a_dims);
 	struct tensor *b = make_f32(3, 2, b_values);
@@ -3449,7 +3506,7 @@ static void test_matmul_batched_shared_weight(void) {
 
 	ASSERT_STATUS(tensor_matmul(a, b, out), TENSOR_OK);
 	const float expected[] = {58, 64, 139, 154, /* batch 0 */
-	                          27, 30, 27, 30};  /* batch 1: column sums of b */
+							  27, 30, 27,  30}; /* batch 1: column sums of b */
 	for (size_t k = 0; k < 8; k++) {
 		ASSERT_EQ_FLOAT(((const float *)out->data_ptr)[k], expected[k], 0.0);
 	}
@@ -3760,7 +3817,7 @@ static void test_one_hot(void) {
 /* MISC-02: argmax writes through the output's strides (one column of a wider tensor) */
 static void test_argmax_into_strided_view(void) {
 	const float src_values[] = {1, 9, 3,  /* max at 1 */
-	                            7, 2, 5}; /* max at 0 */
+								7, 2, 5}; /* max at 0 */
 	const struct tensor_slice_range middle_column[] = {{0, 2, 1}, {1, 2, 1}};
 	struct tensor *src = make_f32(2, 3, src_values);
 	struct tensor *base = tensor_init_fill_i64(2, (const size_t[]){2, 3}, -9);
