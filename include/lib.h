@@ -113,11 +113,11 @@ struct gradient_check_report {
 	double max_rel_err; // largest relative error seen
 
 	// worst-offending element (pinpoints the exact broken layer/tensor)
-	size_t worst_param_idx;		  // index into param_store
-	const char *worst_param_name; // optional, if param_store tracks names (NULL otherwise)
-	size_t worst_elem_idx;		  // flat element offset inside that parameter tensor
-	double worst_analytical;	  // what tape_backward computed
-	double worst_numerical;		  // what (L(w+eps) - L(w-eps)) / (2*eps) computed
+	size_t worst_param_idx;						  // index into param_store
+	char worst_param_name[PARAMETER_NAME_LENGTH]; // optional, if param_store tracks names (NULL otherwise)
+	size_t worst_elem_idx;						  // flat element offset inside that parameter tensor
+	double worst_analytical;					  // what tape_backward computed
+	double worst_numerical;						  // what (L(w+eps) - L(w-eps)) / (2*eps) computed
 };
 
 typedef void (*tensor_error_handler_fn)(const struct tensor_error *error);
@@ -137,7 +137,7 @@ enum tensor_status tape_backward(struct tape *t, struct node *loss);
 typedef struct node *(*loss_op_fn)(struct tape *tape, struct node *prediction, struct node *target);
 
 // "build one forward pass (which automatically builds the graph for the back pass) with its loss on this tape" - what training and the gradient checker call
-typedef struct node *(*objective_fn)(void *ctx_obj_fn, struct tape *tape);
+typedef struct node *(*objective_fn)(void *ctx_obj, struct tape *tape);
 
 struct model *model_init(enum tensor_data_type dtype);
 void model_free(struct model *m);
