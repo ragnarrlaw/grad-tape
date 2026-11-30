@@ -19,6 +19,8 @@ struct node;
 struct tensor_error;
 struct tensor_info;
 struct model;
+struct gradient_check_config;
+struct gradient_check_report;
 
 struct rand_state *rng_from_seed(uint64_t seed);
 struct rand_state *rng_from_entropy(void);
@@ -94,6 +96,30 @@ struct tensor_error {
 	char message[TENSOR_ERROR_MESSAGE_LENGTH];
 };
 
+struct gradient_check_config {
+	double eps;	 // finite-difference step
+	double rtol; // relative tolerance
+	double atol; // absolute tolerance
+};
+
+struct gradient_check_report {
+	bool passed;
+	bool had_non_finite; // true if any analytical or numerical grad was NaN/Inf
+
+	size_t n_checked; // total scalar elements tested across all params
+	size_t n_failed;  // how many elements exceeded tolerance
+
+	double max_abs_err; // largest |analytical - numerical| seen
+	double max_rel_err; // largest relative error seen
+
+	// worst-offending element (pinpoints the exact broken layer/tensor)
+	size_t worst_param_idx;		  // index into param_store
+	const char *worst_param_name; // optional, if param_store tracks names (NULL otherwise)
+	size_t worst_elem_idx;		  // flat element offset inside that parameter tensor
+	double worst_analytical;	  // what tape_backward computed
+	double worst_numerical;		  // what (L(w+eps) - L(w-eps)) / (2*eps) computed
+};
+
 typedef void (*tensor_error_handler_fn)(const struct tensor_error *error);
 
 const struct tensor_error *tensor_last_error(void);
@@ -103,7 +129,6 @@ void tensor_error_handler_print(const struct tensor_error *error);
 const char *tensor_status_name(enum tensor_status status);
 
 struct tape *tape_init(size_t capacity);
-enum tensor_status tape_add_node(struct tape *t, struct node *n);
 void tape_reset(struct tape *t);
 void tape_free(struct tape *t);
 enum tensor_status tape_backward(struct tape *t, struct node *loss);
@@ -111,28 +136,26 @@ enum tensor_status tape_backward(struct tape *t, struct node *loss);
 // a loss node op- every loss has this shape
 typedef struct node *(*loss_op_fn)(struct tape *tape, struct node *prediction, struct node *target);
 
-// "build one forward pass with its loss on this tape" - what training and the gradient checker call
-typedef struct node *(*loss_fn)(void *context, struct tape *tape);
+// "build one forward pass (which automatically builds the graph for the back pass) with its loss on this tape" - what training and the gradient checker call
+typedef struct node *(*objective_fn)(void *ctx_obj_fn, struct tape *tape);
 
 struct model *model_init(enum tensor_data_type dtype);
 void model_free(struct model *m);
 enum tensor_status model_rollback(struct model *m, size_t mark);
-struct node *model_add_parameter(struct model *m, const char *name, struct tensor *value);
+struct node *model_add_parameter(struct model *m, const char *name, struct tensor *value); // model_add_parameter - takes ownership of value only on success, on failure the caller still owns it.
 enum tensor_status model_datatype(const struct model *m, enum tensor_data_type *dtype);
 size_t model_parameter_count(const struct model *m);
 struct node *model_parameter_at(const struct model *m, size_t index); // for loops - zero-grad, SGD, the checker
 enum tensor_status model_zero_grad(struct model *m);
-// users have to design their own forward functions
+enum tensor_status model_sgd_update(struct model *m, double learning_rate);
+
+enum tensor_status grad_check(struct model *m, objective_fn fn, void *ctx_obj_fn, const struct gradient_check_config *cfg, struct gradient_check_report *out);
 
 enum tensor_status linear_init_param(struct model *m, struct rand_state *rs, size_t in, size_t out, const char *name, struct node **weight_out, struct node **bias_out);
 struct node *linear_apply(struct tape *t, struct node *weight, struct node *bias, struct node *x);
 
-float model_grad_check_f32(struct rand_state *rs, float eps, enum tensor_binary_op_type op);
-
-struct node *node_init(void);
-struct node *node_init_param(struct tensor *value);
 struct node *node_init_input(struct tape *t, struct tensor *value);
-void node_free(struct node *n);
+
 const struct tensor *node_values(const struct node *n);
 const struct tensor *node_gradients(const struct node *n);
 bool node_requires_gradients(const struct node *n);
@@ -144,7 +167,7 @@ struct node *node_op_softmax_cross_entropy_hard_labels(struct tape *t, struct no
 struct node *node_op_softmax_cross_entropy_soft_labels(struct tape *t, struct node *logits, struct node *targets);
 struct node *node_op_mse(struct tape *t, struct node *y_hat, struct node *y); // y_hat is the prediction
 enum tensor_status node_zero_grad(struct node *param);
-enum tensor_status node_sgd_step(struct node *param, float learning_rate);
+enum tensor_status node_sgd_step(struct node *param, double learning_rate);
 
 enum tensor_data_type tensor_dtype(const struct tensor *t);
 size_t tensor_nelements(const struct tensor *t);
@@ -191,6 +214,11 @@ enum tensor_status tensor_scalar_op_i64(const struct tensor *a, struct tensor *o
 struct tensor *tensor_sum_along_axis(const struct tensor *a, size_t axis);
 enum tensor_status tensor_sum_along_axis_and_add_to(const struct tensor *src, size_t axis, struct tensor *dst);
 
+enum tensor_status tensor_get_flat_f32(const struct tensor *t, size_t flat_index, float *value_out);
+enum tensor_status tensor_set_flat_f32(struct tensor *t, size_t flat_index, float value);
+enum tensor_status tensor_get_flat_i64(const struct tensor *t, size_t flat_index, int64_t *value_out);
+enum tensor_status tensor_set_flat_i64(struct tensor *t, size_t flat_index, int64_t value);
+
 enum tensor_status tensor_matmul(const struct tensor *a, const struct tensor *b, struct tensor *out);
 
 // axis_order take the INDICES of the dimensions to swap -> [0, 1, 2, 3, 4, 5, 6, 7] -> [0, 3, 1, 5, 4, 2, 6, 7]
@@ -219,7 +247,7 @@ enum tensor_status tensor_softmax_cross_entropy_soft_labels_backward_add_to(cons
 enum tensor_status tensor_argmax_along_axis(const struct tensor *src, size_t axis, struct tensor *out); /* out -> int64 */
 enum tensor_status tensor_argmax_global(const struct tensor *src, size_t *index_out);
 
-enum tensor_status tensor_sgd_update(const struct tensor *grad, float learning_rate, struct tensor *param);
+enum tensor_status tensor_sgd_update(const struct tensor *grad, double learning_rate, struct tensor *param);
 
 enum tensor_status tensor_one_hot_encode(const struct tensor *labels, struct tensor *out); /* labels -> int64 */
 
