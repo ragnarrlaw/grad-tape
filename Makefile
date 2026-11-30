@@ -12,6 +12,7 @@ SOURCES := src/error.c \
            src/storage.c \
            src/tensor.c \
            src/tape.c \
+           src/grad_checker.c \
            src/rand_state.c
 
 # never edit these two lines
@@ -37,8 +38,19 @@ $(BUILD)/run_tests: $(TEST_OBJECTS) test/test.c test/main.c
 test: $(BUILD)/run_tests
 	./$(BUILD)/run_tests
 
+init:
+	mkdir -p $(BUILD)
+
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: test clean
+reset: clean init
+
+housing: $(SOURCES) examples/housing/c/mlp.c
+	$(CC) $(CFLAGS) $(SAN) $(SOURCES) examples/housing/c/mlp.c -o build/housing -lm
+
+run-housing: housing
+	./build/housing
+
+.PHONY: clean test clean init
 -include $(OBJECTS:.o=.d) $(TEST_OBJECTS:.o=.d)
