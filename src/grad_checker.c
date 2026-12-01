@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stddef.h>
 #include <string.h>
+#include <stdio.h>
 
 static const struct gradient_check_config GRAD_CHECK_DEFAULT_F32 = {
 	.eps = 1e-3,
@@ -203,4 +204,26 @@ enum tensor_status grad_check(struct model *m, objective_fn obj_fn, void *ctx_ob
 	tape_free(t);
 
 	return TENSOR_OK;
+}
+
+#define COLOR_RED "\x1b[31m"
+#define COLOR_GREEN "\x1b[32m"
+#define COLOR_RESET "\x1b[0m"
+
+void grad_check_report_status(const struct gradient_check_report *report) {
+	CHECK_OR_RETURN(report != NULL, TENSOR_ERR_ARGUMENT, "gradient checker report is set to NULL");
+	if (report->passed) {
+		printf("gradient check " COLOR_GREEN "passed" COLOR_RESET ", number of total checks performed: %zu.\n", report->n_checked);
+	} else {
+		printf( "gradient check " COLOR_RED "failed." COLOR_RESET "\n");
+		printf("number of checks failed: %zu out of total checks: %zu\n", report->n_failed, report->n_checked);
+		printf("gradients had non-finite values (Inf/NaN): %s\n", report->had_non_finite ? "true" : "false");
+		printf("maximum absolute error: %lf (largest |analytical - numerical| seen)\n", report->max_abs_err);
+		printf("maximum relative error: %lf (largest relative error seen)\n", report->max_rel_err);
+		printf("worst parameter name: %s\n", report->worst_param_name);
+		printf("worst parameter index: %zu (index into the mdel's parameter list)\n", report->worst_param_idx);
+		printf("worst element index: %zu (flat element offset inside that parameter tensor)\n", report->worst_elem_idx);
+		printf("worst analytical gradient: %lf (what tape_backward computed)\n", report->worst_analytical);
+		printf("worst numerical gradient: %lf (what (L(w+eps) - L(w-eps)) / (2*eps) computed)\n", report->worst_numerical);
+	}
 }

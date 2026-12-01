@@ -151,6 +151,7 @@ enum tensor_status model_zero_grad(struct model *m);
 enum tensor_status model_sgd_update(struct model *m, double learning_rate);
 
 enum tensor_status grad_check(struct model *m, objective_fn fn, void *ctx_obj_fn, const struct gradient_check_config *cfg, struct gradient_check_report *out);
+void grad_check_report_status(const struct gradient_check_report *report);
 
 enum tensor_status linear_init_param(struct model *m, struct rand_state *rs, size_t in, size_t out, const char *name, struct node **weight_out, struct node **bias_out);
 struct node *linear_apply(struct tape *t, struct node *weight, struct node *bias, struct node *x);
