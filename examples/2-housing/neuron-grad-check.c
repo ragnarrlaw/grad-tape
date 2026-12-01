@@ -72,29 +72,30 @@ int main(void) {
 		.l = &l,
 	};
 
-	for (size_t epoch = 0; epoch < 2001; epoch++) {
-		struct mlp_ctx ctx = {.net = &mlp, .inputs = inputs, .labels = targets};
-		model_zero_grad(m);
-		struct node *loss = mlp_objective_fn(&ctx, t);
-		if (loss == NULL || tape_backward(t, loss) != TENSOR_OK) {
-			tensor_error_handler_print(tensor_last_error());
-			break;
-		}
-		if (epoch == 0 || epoch == 9 || epoch == 99 || epoch == 999 || epoch == 1999) {
-			float value = 0.0f;
-			tensor_item_f32(node_values(loss), &value);
-			printf("epoch %zu: loss %.6f\n", epoch + 1, value);
-		}
-		model_sgd_update(m, 0.02);
-		tape_reset(t);
+	struct mlp_ctx ctx = {.net = &mlp, .inputs = inputs, .labels = targets};
+	struct gradient_check_config gc_conf = {
+		.eps = 1e-3,
+		.rtol = 1e-2,
+		.atol = 1e-3,
+	};
+
+	struct gradient_check_report report = {0};
+
+	s = grad_check(m, mlp_objective_fn, &ctx, &gc_conf, &report);
+	if (s != TENSOR_OK) {
+		tensor_error_handler_print(tensor_last_error());
+		tensor_free(inputs);
+		tensor_free(targets);
+		model_free(m);
+		rng_free(rs);
+		tape_free(t);
+		return EXIT_FAILURE;
 	}
 
-	node_values(l.W);
-	node_values(l.b);
+	printf("gradient check: %s\n", report.passed == true ? "passed" : "failed");
 
 	tensor_free(inputs);
 	tensor_free(targets);
-
 	model_free(m);
 	rng_free(rs);
 	tape_free(t);
