@@ -33,6 +33,7 @@ void rng_normal_f32(struct rand_state *r, float mean, float stddev, float *out_1
 void rng_linear_block_fill_uniform_f32(struct rand_state *r, float *dst, size_t n, float a, float b);
 void rng_linear_block_fill_normal_f32(struct rand_state *r, float *dst, size_t n, float mean, float stddev);
 void rng_shuffle_float_array(struct rand_state *r, float *arr, size_t n);
+void rng_shuffle_i64_array(struct rand_state *r, int64_t *arr, size_t n);
 
 enum tensor_unary_op_type {
 	TENSOR_UNARY_OP_SQUARE,
@@ -262,5 +263,7 @@ enum tensor_status compute_broadcast_tensor_shape(const struct tensor *a, const 
 
 /* counts how many positions in two tensors hold the same value */
 enum tensor_status tensor_count_equal(const struct tensor *a, const struct tensor *b, size_t *count_out);
+
+void tensor_print(struct tensor *t, char *label);
 
 #endif // !LIB_H
