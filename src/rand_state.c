@@ -1,6 +1,7 @@
 #include "lib.h"
 #include <fcntl.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <time.h>
 #include <unistd.h>
@@ -134,13 +135,25 @@ void rng_linear_block_fill_normal_f32(struct rand_state *r, float *dst, size_t n
 	}
 }
 
-/* shuffle in position -> fisher-yates shuffle for integer array (in-place) */
+/* shuffle in position -> fisher-yates shuffle for float array (in-place) */
 void rng_shuffle_float_array(struct rand_state *r, float *arr, size_t n) {
 	if (n <= 1)
 		return;
 	for (size_t i = n - 1; i > 0; --i) {
 		uint32_t j = rng_uniform_int(r, (uint32_t)(i + 1)); // [0, i]
 		float t = arr[i];
+		arr[i] = arr[j];
+		arr[j] = t;
+	}
+}
+
+/* shuffle in position -> fisher-yates shuffle for integer64 array (in-place) */
+void rng_shuffle_i64_array(struct rand_state *r, int64_t *arr, size_t n) {
+	if (n <= 1)
+		return;
+	for (size_t i = n - 1; i > 0; --i) {
+		uint32_t j = rng_uniform_int(r, (uint32_t)(i + 1)); // [0, i]
+		int64_t t = arr[i];
 		arr[i] = arr[j];
 		arr[j] = t;
 	}
