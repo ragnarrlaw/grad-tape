@@ -46,11 +46,24 @@ clean:
 
 reset: clean init
 
-housing: $(SOURCES) examples/housing/c/mlp.c
-	$(CC) $(CFLAGS) $(SAN) $(SOURCES) examples/housing/c/mlp.c -o build/housing -lm
+xor-mlp: $(SOURCES) examples/1-xor/xor.c
+	$(CC) $(CFLAGS) $(SAN) $(SOURCES) examples/1-xor/xor.c -o build/xor-mlp -lm
 
-run-housing: housing
-	./build/housing
+run-xor-mlp: xor-mlp
+	./build/xor-mlp
+
+housing-neuron-gc: $(SOURCES) examples/2-housing/neuron-grad-check.c
+	$(CC) $(CFLAGS) $(SAN) $(SOURCES) examples/2-housing/neuron-grad-check.c -o build/housing-neuron-grad-check -lm
+
+run-housing-neuron-gc: housing-neuron-gc
+	./build/housing-neuron-grad-check
+
+housing-mlp: $(SOURCES) examples/2-housing-with-activation/mlp.c
+	$(CC) $(CFLAGS) $(SAN) $(SOURCES) examples/2-housing/mlp.c -o build/housing-mlp -lm
+
+run-housing-mlp: housing-mlp
+	./build/housing-mlp
+
 
 .PHONY: clean test clean init
 -include $(OBJECTS:.o=.d) $(TEST_OBJECTS:.o=.d)
