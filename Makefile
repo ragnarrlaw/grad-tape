@@ -64,6 +64,11 @@ housing-mlp: $(SOURCES) examples/2-housing-with-activation/mlp.c
 run-housing-mlp: housing-mlp
 	./build/housing-mlp
 
+npy-format: $(SOURCES) examples/4-npy-format/save-tensor.c
+	$(CC) $(CFLAGS) $(SAN) $(SOURCES) examples/4-npy-format/save-tensor.c -o build/save-tensor-npy-format -lm
+
+run-npy-format: npy-format
+	./build/save-tensor-npy-format
 
 .PHONY: clean test clean init
 -include $(OBJECTS:.o=.d) $(TEST_OBJECTS:.o=.d)
