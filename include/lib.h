@@ -262,9 +262,13 @@ struct tensor *tensor_slice_dim(const struct tensor *src, const size_t dim_to_sl
 struct tensor *tensor_expand(const struct tensor *src, size_t ndims, const size_t *dims);
 enum tensor_status compute_broadcast_tensor_shape(const struct tensor *a, const struct tensor *b, size_t *out_ndims, size_t *out_dims);
 
-/* counts how many positions in two tensors hold the same value */
+// counts how many positions in two tensors hold the same value
 enum tensor_status tensor_count_equal(const struct tensor *a, const struct tensor *b, size_t *count_out);
 
 void tensor_print(struct tensor *t, char *label);
+
+// numpy save tensor formats - only v1.0.0 is supported
+enum tensor_status tensor_save_npy(const struct tensor *t, const char *path);
+struct tensor *tensor_load_npy(const char *path);
 
 #endif // !LIB_H

@@ -2193,8 +2193,8 @@ static void print_value_i64(int64_t x) { printf("%10lld ", (long long)x); }
 				}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  \
 			}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      \
 			printf("]\n");                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         \
-			for (size_t i = 0; i < t->dims[t->ndims - 1]; i++) {                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
-				for (size_t j = 0; j < t->dims[t->ndims - 2]; j++) {                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+			for (size_t i = 0; i < t->dims[t->ndims - 2]; i++) {                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+				for (size_t j = 0; j < t->dims[t->ndims - 1]; j++) {                                                                                                                                                                                                                                                                                                                                                                                                                                               \
 					TENSOR_PRINT_SINGLE_VALUE(data_ptr_[batch_offset_ + (i * t->strides[t->ndims - 2]) + (j * t->strides[t->ndims - 1])]);                                                                                                                                                                                                                                                                                                                                                                         \
 				}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  \
 				printf("\n\n");                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    \
@@ -2223,6 +2223,221 @@ void tensor_print(struct tensor *t, char *label) {
 
 #undef TENSOR_PRINT_LOOP
 #undef TENSOR_PRINT_SINGLE_VALUE
+
+#define MAGIC_BYTES "\x93NUMPY"
+#define META_DATA_HEADER_PREFIX_SIZE 10
+#define META_DATA_HEADER_ALIGNMENT 64
+#define MAX_META_DATA_HEADER_SIZE (META_DATA_HEADER_PREFIX_SIZE + UINT16_MAX)
+#define MAJOR_VERSION 1
+#define MINOR_VERSION 0
+#define TENSOR_FORTRAN_ORDER "False"
+#define TENSOR_BYTE_ORDER '<'
+#define TENSOR_FLOAT_DTYPE_TAG 'f'
+#define TENSOR_INTEGER_DTYPE_TAG 'f'
+#define TENSOR_F32_SIZE_TAG '4'
+#define TENSOR_F64_SIZE_TAG '8'
+#define TENSOR_I32_SIZE_TAG '4'
+#define TENSOR_I64_SIZE_TAG '8'
+
+// {'descr': '<f4', 'fortran_order': False, 'shape': (3, 1), }
+
+enum tensor_status tensor_save_npy(const struct tensor *t, const char *path) {
+	CHECK_OR_RETURN_STATUS(t != NULL, TENSOR_ERR_ARGUMENT, "input tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(path != NULL, TENSOR_ERR_ARGUMENT, "path of the file is set to NULL");
+	CHECK_OR_RETURN_STATUS(strcmp(path, "") != 0, TENSOR_ERR_ARGUMENT, "path of the file is empty");
+
+	FILE *fp = fopen(path, "wb");
+	CHECK_OR_RETURN_STATUS(fp != NULL, TENSOR_ERR_IO, "cannot open file %s for saving the tensor", path);
+
+	size_t element_size = 0;
+
+	uint8_t hdr[MAX_META_DATA_HEADER_SIZE];
+	char *config_ptr = (char *)(hdr + META_DATA_HEADER_PREFIX_SIZE);
+	size_t max_config_str_size_cap = UINT16_MAX;
+
+	size_t pos = 0;
+	size_t n = 0;
+	switch (t->dtype) {
+	case DATA_TYPE_FLOAT32: {
+		element_size = sizeof(float);
+		n = snprintf(config_ptr + pos, max_config_str_size_cap - pos, "{ 'descr': '%c%c%c', 'fortran_order': %s, 'shape': (", TENSOR_BYTE_ORDER, TENSOR_FLOAT_DTYPE_TAG, TENSOR_F32_SIZE_TAG, TENSOR_FORTRAN_ORDER);
+	}; break;
+	case DATA_TYPE_INT64: {
+		element_size = sizeof(int64_t);
+		n = snprintf(config_ptr + pos, max_config_str_size_cap - pos, "{ 'descr': '%c%c%c', 'fortran_order': %s, 'shape': (", TENSOR_BYTE_ORDER, TENSOR_INTEGER_DTYPE_TAG, TENSOR_I64_SIZE_TAG, TENSOR_FORTRAN_ORDER);
+	}; break;
+	default:
+		SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_DTYPE, "tensor data type not knows, got: %d", (int)t->dtype);
+	};
+
+	INTERNAL_ASSERT(n > 0 || n <= max_config_str_size_cap - pos, "writing to the hdr buffer overflowed");
+
+	pos += (size_t)n;
+
+	for (size_t i = 0; i < t->ndims; i++) {
+		n = snprintf(config_ptr + pos, max_config_str_size_cap - pos, "%zu%s", t->dims[i], (i < t->ndims - 1) ? ", " : "");
+		INTERNAL_ASSERT(n > 0 || n <= max_config_str_size_cap - pos, "writing to the hdr buffer overflowed");
+		pos += (size_t)n;
+	}
+
+	n = snprintf(config_ptr + pos, max_config_str_size_cap - pos, "), }");
+	INTERNAL_ASSERT(n > 0 || n <= max_config_str_size_cap - pos, "writing to the hdr buffer overflowed");
+	pos += (size_t)n;
+
+	size_t min_header_size = META_DATA_HEADER_PREFIX_SIZE + pos + 1;
+	size_t rem = min_header_size % ALIGNMENT_WIDTH;
+	size_t pad_spaces = (rem == 0) ? 0 : ALIGNMENT_WIDTH - rem;
+
+	size_t config_str_len = pos + pad_spaces + 1;
+	INTERNAL_ASSERT(config_str_len <= UINT16_MAX, "writing the config string to the hdr buffer overflowed");
+
+	memset(config_ptr + pos, ' ', pad_spaces);
+	config_ptr[pos + pad_spaces] = '\n';
+
+	memcpy(hdr, MAGIC_BYTES, 6);
+	hdr[6] = MAJOR_VERSION;
+	hdr[7] = MINOR_VERSION;
+	hdr[8] = (uint8_t)(config_str_len & 0xFFu);
+	hdr[9] = (uint8_t)((config_str_len >> 8) & 0xFFu);
+
+	size_t total_header_bytes = META_DATA_HEADER_PREFIX_SIZE + config_str_len;
+	CHECK_OR_GOTO(fwrite(hdr, sizeof(uint8_t), total_header_bytes, fp) == total_header_bytes, cleanup, TENSOR_ERR_IO, "cannot write to file %s for saving the tensor", path);
+
+	if ((t->flags & FLAG_TENSOR_CONTIGUOUS) == true) {
+		CHECK_OR_GOTO(fwrite(t->data_ptr, element_size, t->n_elements, fp) == t->n_elements, cleanup, TENSOR_ERR_IO, "error while writing the tensor content to the file %s", path);
+	} else {
+		size_t idx[MAX_DIMS] = {0};
+		do {
+			size_t offset = index_to_offset(t->ndims, t->strides, idx);
+			CHECK_OR_GOTO(fwrite(((char *)t->data_ptr + offset), element_size, 1, fp) == 1, cleanup, TENSOR_ERR_IO, "error while writing the tensor content to the file %s", path);
+		} while (index_advance(t->ndims, t->dims, idx));
+	}
+	fclose(fp);
+	return TENSOR_OK;
+
+cleanup:
+	fclose(fp);
+	return TENSOR_ERR_IO;
+}
+
+struct tensor *tensor_load_npy(const char *path) {
+	CHECK_OR_RETURN_NULL(path != NULL, TENSOR_ERR_ARGUMENT, "path of the file is set to NULL");
+	CHECK_OR_RETURN_NULL(strcmp(path, "") != 0, TENSOR_ERR_ARGUMENT, "path of the file is empty");
+
+	FILE *fp = NULL;
+	struct tensor *t = NULL;
+	char *config = NULL;
+
+	fp = fopen(path, "rb");
+	CHECK_OR_RETURN_NULL(fp != NULL, TENSOR_ERR_IO, "cannot open file %s for saving the tensor", path);
+
+	char magic[6];
+	CHECK_OR_GOTO(fread(magic, sizeof(uint8_t), 6, fp) == 6, cleanup, TENSOR_ERR_IO, "error file reading the magic from the meta data header of the file");
+	CHECK_OR_GOTO(memcmp(magic, MAGIC_BYTES, 6) == 0, cleanup, TENSOR_ERR_ARGUMENT, "the file isn't in valid npy v1.0.0 format, magic bytes required %s, got %s", MAGIC_BYTES, magic);
+
+	uint8_t version[2] = {0};
+	CHECK_OR_GOTO(fread(version, sizeof(uint8_t), 2, fp) == 2, cleanup, TENSOR_ERR_IO, "error file reading the npy version from the meta data header of the file");
+	CHECK_OR_GOTO(version[0] == 1 && version[1] == 0, cleanup, TENSOR_ERR_ARGUMENT, "the file isn't in valid npy v1.0.0 format, version miss match, got major version: %x minor version: %x", version[0], version[1]);
+
+	uint16_t config_length = 0;
+	CHECK_OR_GOTO(fread(&config_length, sizeof(uint8_t), 2, fp) == 2, cleanup, TENSOR_ERR_IO, "error file reading the config length from the meta data header of the file");
+	CHECK_OR_GOTO(config_length > 0, cleanup, TENSOR_ERR_ARGUMENT, "length of the configuration string must be greater than zero, got %u", config_length);
+	CHECK_OR_GOTO(config_length < UINT16_MAX, cleanup, TENSOR_ERR_ARGUMENT, "length of the configuration string must be less than %u, got %u", UINT16_MAX, config_length);
+
+	config = (char *)malloc(config_length + 1);
+	CHECK_OR_GOTO(config != NULL, cleanup, TENSOR_ERR_ALLOC, "failed to allocate config buffer");
+	CHECK_OR_GOTO(fread(config, 1, config_length, fp) == config_length, cleanup, TENSOR_ERR_IO, "error reading config string from header");
+	config[config_length] = '\0';
+
+	char *p = strstr(config, "'descr'");
+	CHECK_OR_GOTO(p != NULL, cleanup, TENSOR_ERR_IO, "config doesn't contain descr field");
+	p = strchr(p, ':');
+	CHECK_OR_GOTO(p != NULL, cleanup, TENSOR_ERR_IO, "malformed descr field");
+
+	char descr[16] = {0};
+	CHECK_OR_GOTO(sscanf(p + 1, " '%15[^']'", descr) == 1 || sscanf(p + 1, " \"%15[^\"]\"", descr) == 1, cleanup, TENSOR_ERR_IO, "failed to parse descr value");
+
+	enum tensor_data_type dtype;
+	size_t element_size;
+	if (strcmp(descr, "<f4") == 0) {
+		element_size = sizeof(float);
+		dtype = DATA_TYPE_FLOAT32;
+	} else if (strcmp(descr, "<i8") == 0) {
+		element_size = sizeof(int64_t);
+		dtype = DATA_TYPE_INT64;
+	} else {
+		free(config);
+		SET_ERROR_AND_RETURN_VALUE(TENSOR_ERR_DTYPE, NULL, "unknown data type found in the file: %s", descr);
+	}
+
+	p = strstr(config, "'fortran_order'");
+	CHECK_OR_GOTO(p != NULL, cleanup, TENSOR_ERR_IO, "config doesn't contain fortran_order field");
+	p = strchr(p, ':');
+	CHECK_OR_GOTO(p != NULL, cleanup, TENSOR_ERR_IO, "malformed fortran_order field");
+
+	char order[16] = {0};
+	CHECK_OR_GOTO(sscanf(p + 1, " %15[A-Za-z]", order) == 1 && strcmp(order, "False") == 0, cleanup, TENSOR_ERR_IO, "unsupported or malformed fortran_order");
+
+	p = strstr(config, "'shape'");
+	CHECK_OR_GOTO(p != NULL, cleanup, TENSOR_ERR_IO, "config doesn't contain shape field");
+	p = strchr(p, '(');
+	CHECK_OR_GOTO(p != NULL, cleanup, TENSOR_ERR_IO, "malformed shape field");
+	p++;
+
+	size_t dims[MAX_DIMS];
+	size_t ndim = 0;
+	while (*p != '\0') {
+		while (*p == ' ' || *p == ',')
+			p++;
+		if (*p == ')')
+			break;
+
+		CHECK_OR_GOTO(ndim < MAX_DIMS, cleanup, TENSOR_ERR_IO, "too many dimensions");
+		CHECK_OR_GOTO(*p >= '0' && *p <= '9', cleanup, TENSOR_ERR_IO, "invalid shape dimension");
+
+		char *end = NULL;
+		dims[ndim++] = (size_t)strtoull(p, &end, 10);
+		CHECK_OR_GOTO(end != p, cleanup, TENSOR_ERR_IO, "failed to parse shape dimension");
+		p = end;
+	}
+	CHECK_OR_GOTO(*p == ')', cleanup, TENSOR_ERR_IO, "unterminated shape tuple");
+
+	CHECK_OR_GOTO(config[config_length - 1] == '\n', cleanup, TENSOR_ERR_IO, "config block on the header is missing the new line separator");
+
+	size_t n_elements = 0;
+	CHECK_OR_GOTO(calculate_total_elements(ndim, dims, &n_elements) == TENSOR_OK, cleanup, TENSOR_ERR_OVERFLOW, "cannot allocate a tensor, total number of element count exceed the size_t max: %zu", SIZE_MAX);
+
+	t = tensor_init_zero(dtype, ndim, dims);
+	CHECK_OR_GOTO(t != NULL, cleanup, TENSOR_ERR_ALLOC, "failed to allocate the tensor of size ");
+	size_t n = fread(t->data_ptr, element_size, n_elements, fp);
+	CHECK_OR_GOTO(n == n_elements, cleanup, TENSOR_ERR_IO, "tensor dimension have more elements than the actual bytes in the file, expected: %zu got: %d", n_elements, (int)(n / element_size));
+
+	fclose(fp);
+	return t;
+
+cleanup:
+	free(config);
+	if (fp != NULL) {
+		fclose(fp);
+	}
+	tensor_free(t);
+	return NULL;
+}
+
+#undef TENSOR_I64_SIZE_TAG
+#undef TENSOR_I32_SIZE_TAG
+#undef TENSOR_F64_SIZE_TAG
+#undef TENSOR_F32_SIZE_TAG
+#undef TENSOR_INTEGER_DTYPE_TAG
+#undef TENSOR_FLOAT_DTYPE_TAG
+#undef TENSOR_BYTE_ORDER
+#undef TENSOR_FORTRAN_ORDER
+#undef MINOR_VERSION
+#undef MAJOR_VERSION
+#undef MAX_META_DATA_HEADER_SIZE
+#undef META_DATA_HEADER_ALIGNMENT
+#undef META_DATA_HEADER_PREFIX_SIZE
+#undef MAGIC_BYTES
 
 /* ------------------------------------------------------------------------------------------------------------------------ */
 /* ------------------------------------------------------------------------------------------------------------------------ */
