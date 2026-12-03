@@ -163,6 +163,8 @@ const struct tensor *node_gradients(const struct node *n);
 bool node_requires_gradients(const struct node *n);
 struct node *node_op_matmul(struct tape *t, struct node *a, struct node *b);
 struct node *node_op_add(struct tape *t, struct node *a, struct node *b);
+struct node *node_op_sub(struct tape *t, struct node *a, struct node *b);
+struct node *node_op_mul(struct tape *t, struct node *a, struct node *b);
 struct node *node_op_tanh(struct tape *t, struct node *x);
 struct node *node_op_relu(struct tape *t, struct node *x);
 struct node *node_op_softmax_cross_entropy_hard_labels(struct tape *t, struct node *logits, struct node *labels); /* labels -> int64 */
@@ -233,6 +235,8 @@ enum tensor_status tensor_item_i64(const struct tensor *src, int64_t *value); //
 
 enum tensor_status tensor_matmul_add_to(const struct tensor *a, const struct tensor *b, struct tensor *out);
 enum tensor_status tensor_sum_over_broadcast_axes_add_to(const struct tensor *src, struct tensor *broadcasted);
+enum tensor_status tensor_sum_over_broadcast_axes_scale_add_to(const struct tensor *src, double scale, struct tensor *dst);
+enum tensor_status tensor_mul_add_to(const struct tensor *a, const struct tensor *b, struct tensor *out);
 enum tensor_status tensor_sum_all(const struct tensor *src, struct tensor *out);
 enum tensor_status tensor_relu(const struct tensor *src, struct tensor *out);
 enum tensor_status tensor_relu_backward_add_to(const struct tensor *input, const struct tensor *grad_out, struct tensor *grad_in); // grad_out means the gradient coming in, the grad_in means what we calculate to send back
