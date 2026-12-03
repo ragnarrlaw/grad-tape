@@ -267,6 +267,132 @@ struct node *node_op_add(struct tape *t, struct node *a, struct node *b) {
 	return n;
 }
 
+struct node *node_op_sub(struct tape *t, struct node *a, struct node *b) {
+	CHECK_OR_RETURN_NULL(t != NULL, TENSOR_ERR_ARGUMENT, "tape argument is set to NULL");
+	CHECK_OR_RETURN_NULL(a != NULL, TENSOR_ERR_ARGUMENT, "input node 'a' is set to NULL");
+	CHECK_OR_RETURN_NULL(a->value != NULL, TENSOR_ERR_ARGUMENT, "values tensor of node 'a' is set to NULL");
+	CHECK_OR_RETURN_NULL(b != NULL, TENSOR_ERR_ARGUMENT, "input node 'b' is set to NULL");
+	CHECK_OR_RETURN_NULL(b->value != NULL, TENSOR_ERR_ARGUMENT, "values tensor of node 'b' is set to NULL");
+	CHECK_OR_RETURN_NULL(b->value->dtype == a->value->dtype, TENSOR_ERR_DTYPE, "values tensor of node 'a' and 'b' have different data types, 'a': %d, 'b': %d", (int)a->value->dtype, (int)b->value->dtype);
+
+	enum tensor_data_type resulting_data_type = a->value->dtype;
+	size_t resulting_ndims = 0;
+	size_t resulting_dims[MAX_DIMS] = {0};
+
+	enum tensor_status s = compute_broadcast_tensor_shape(a->value, b->value, &resulting_ndims, resulting_dims);
+	if (s != TENSOR_OK) {
+		return NULL;
+	}
+
+	struct tensor *values = tensor_init(resulting_data_type, resulting_ndims, resulting_dims);
+	if (values == NULL) {
+		return NULL;
+	}
+
+	s = tensor_sub(a->value, b->value, values);
+	if (s != TENSOR_OK) {
+		tensor_free(values);
+		return NULL;
+	}
+
+	struct tensor *grads = NULL;
+	bool requires_grad = a->requires_grad || b->requires_grad;
+	if (requires_grad == true) {
+		grads = tensor_init_zero(resulting_data_type, resulting_ndims, resulting_dims);
+		if (grads == NULL) {
+			tensor_free(values);
+			return NULL;
+		}
+	}
+
+	struct node *n = node_init();
+	if (n == NULL) {
+		tensor_free(grads);
+		tensor_free(values);
+		return NULL;
+	}
+
+	if (tape_add_node(t, n) != TENSOR_OK) {
+		tensor_free(grads);
+		tensor_free(values);
+		free(n);
+		return NULL;
+	}
+
+	n->requires_grad = requires_grad;
+	n->value = values;
+	n->gradient = grads;
+	n->parents[0] = a;
+	n->parents[1] = b;
+	n->input_count = 2;
+	n->op = NODE_OP_SUB;
+	n->saved = NULL;
+	return n;
+}
+
+struct node *node_op_mul(struct tape *t, struct node *a, struct node *b) {
+	CHECK_OR_RETURN_NULL(t != NULL, TENSOR_ERR_ARGUMENT, "tape argument is set to NULL");
+	CHECK_OR_RETURN_NULL(a != NULL, TENSOR_ERR_ARGUMENT, "input node 'a' is set to NULL");
+	CHECK_OR_RETURN_NULL(a->value != NULL, TENSOR_ERR_ARGUMENT, "values tensor of node 'a' is set to NULL");
+	CHECK_OR_RETURN_NULL(b != NULL, TENSOR_ERR_ARGUMENT, "input node 'b' is set to NULL");
+	CHECK_OR_RETURN_NULL(b->value != NULL, TENSOR_ERR_ARGUMENT, "values tensor of node 'b' is set to NULL");
+	CHECK_OR_RETURN_NULL(b->value->dtype == a->value->dtype, TENSOR_ERR_DTYPE, "values tensor of node 'a' and 'b' have different data types, 'a': %d, 'b': %d", (int)a->value->dtype, (int)b->value->dtype);
+
+	enum tensor_data_type resulting_data_type = a->value->dtype;
+	size_t resulting_ndims = 0;
+	size_t resulting_dims[MAX_DIMS] = {0};
+
+	enum tensor_status s = compute_broadcast_tensor_shape(a->value, b->value, &resulting_ndims, resulting_dims);
+	if (s != TENSOR_OK) {
+		return NULL;
+	}
+
+	struct tensor *values = tensor_init(resulting_data_type, resulting_ndims, resulting_dims);
+	if (values == NULL) {
+		return NULL;
+	}
+
+	s = tensor_mul(a->value, b->value, values);
+	if (s != TENSOR_OK) {
+		tensor_free(values);
+		return NULL;
+	}
+
+	struct tensor *grads = NULL;
+	bool requires_grad = a->requires_grad || b->requires_grad;
+	if (requires_grad == true) {
+		grads = tensor_init_zero(resulting_data_type, resulting_ndims, resulting_dims);
+		if (grads == NULL) {
+			tensor_free(values);
+			return NULL;
+		}
+	}
+
+	struct node *n = node_init();
+	if (n == NULL) {
+		tensor_free(grads);
+		tensor_free(values);
+		return NULL;
+	}
+
+	if (tape_add_node(t, n) != TENSOR_OK) {
+		tensor_free(grads);
+		tensor_free(values);
+		free(n);
+		return NULL;
+	}
+
+	n->requires_grad = requires_grad;
+	n->value = values;
+	n->gradient = grads;
+	n->parents[0] = a;
+	n->parents[1] = b;
+	n->input_count = 2;
+	n->op = NODE_OP_MUL;
+	n->saved = NULL;
+	return n;
+}
+
 struct node *node_op_relu(struct tape *t, struct node *x) {
 	CHECK_OR_RETURN_NULL(t != NULL, TENSOR_ERR_ARGUMENT, "tape argument is set to NULL");
 	CHECK_OR_RETURN_NULL(x != NULL, TENSOR_ERR_ARGUMENT, "input node 'x' is set to NULL");
@@ -608,6 +734,34 @@ enum tensor_status tape_backward(struct tape *t, struct node *loss) {
 			}
 			if (n->parents[1]->requires_grad) {
 				s = tensor_sum_over_broadcast_axes_add_to(n->gradient, n->parents[1]->gradient);
+				if (s != TENSOR_OK) {
+					return s;
+				}
+			}
+		}; break;
+		case NODE_OP_SUB: {
+			if (n->parents[0]->requires_grad) {
+				s = tensor_sum_over_broadcast_axes_add_to(n->gradient, n->parents[0]->gradient);
+				if (s != TENSOR_OK) {
+					return s;
+				}
+			}
+			if (n->parents[1]->requires_grad) {
+				s = tensor_sum_over_broadcast_axes_scale_add_to(n->gradient, -1.0, n->parents[1]->gradient);
+				if (s != TENSOR_OK) {
+					return s;
+				}
+			}
+		}; break;
+		case NODE_OP_MUL: {
+			if (n->parents[0]->requires_grad) {
+				s = tensor_mul_add_to(n->gradient, n->parents[1]->value, n->parents[0]->gradient);
+				if (s != TENSOR_OK) {
+					return s;
+				}
+			}
+			if (n->parents[1]->requires_grad) {
+				s = tensor_mul_add_to(n->gradient, n->parents[0]->value, n->parents[1]->gradient);
 				if (s != TENSOR_OK) {
 					return s;
 				}
