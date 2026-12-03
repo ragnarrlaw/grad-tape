@@ -53,6 +53,8 @@ void tensor_error_report(enum tensor_status, const char *file, size_t line, cons
 enum node_operation {
 	NODE_OP_LEAF = 0, // for any node without parents
 	NODE_OP_ADD,
+	NODE_OP_SUB,
+	NODE_OP_MUL,
 	NODE_OP_MATMUL,
 	NODE_OP_RELU,
 	NODE_OP_TANH,
