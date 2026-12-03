@@ -1447,6 +1447,90 @@ enum tensor_status tensor_sum_over_broadcast_axes_add_to(const struct tensor *sr
 
 #undef SUM_OVER_BROADCAST_AXES_ADD_LOOP
 
+#define SUM_OVER_BROADCAST_AXES_SCALE_ADD_LOOP(TYPE)                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *src_data_ = (const TYPE *)src->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+		TYPE *broadcasted_data_ = (TYPE *)dst->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE scale_ = (TYPE)scale;                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		size_t idx_[MAX_DIMS] = {0};                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+		do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+			broadcasted_data_[index_to_offset(src->ndims, broadcasted_op_strides, idx_)] += scale_ * src_data_[index_to_offset(src->ndims, src->strides, idx_)];                                                                                                                                                                                                                                                                                                                                                   \
+		} while (index_advance(src->ndims, src->dims, idx_));                                                                                                                                                                                                                                                                                                                                                                                                                                                      \
+	} while (0)
+
+enum tensor_status tensor_sum_over_broadcast_axes_scale_add_to(const struct tensor *src, double scale, struct tensor *dst) {
+	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(dst != NULL, TENSOR_ERR_ARGUMENT, "destination tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(src->dtype == dst->dtype, TENSOR_ERR_DTYPE, "both tensors must have the same type, got source %d and destination %d", (int)src->dtype, (int)dst->dtype);
+	CHECK_OR_RETURN_STATUS(src->ndims >= dst->ndims, TENSOR_ERR_SHAPE, "source has fewer dimensions (%zu) than the destination tensor (%zu)", src->ndims, dst->ndims);
+	CHECK_OR_RETURN_STATUS(src->st != dst->st, TENSOR_ERR_LAYOUT, "source and destination must not share storage");
+	for (size_t j = dst->ndims; j-- > 0;) {
+		CHECK_OR_RETURN_STATUS(dst->strides[j] != 0, TENSOR_ERR_LAYOUT, "destination tensor is an expanded view, cannot write to it");
+	}
+
+	size_t broadcasted_op_strides[MAX_DIMS] = {0};
+	enum tensor_status s = compute_expanded_strides(dst->ndims, dst->dims, dst->strides, src->ndims, src->dims, broadcasted_op_strides);
+	if (s != TENSOR_OK) {
+		return s;
+	}
+
+	DISPATCH_FN_BODY_FOR_DTYPES(src->dtype, SUM_OVER_BROADCAST_AXES_SCALE_ADD_LOOP);
+
+	return TENSOR_OK;
+}
+
+#undef SUM_OVER_BROADCAST_AXES_SCALE_ADD_LOOP
+
+#define TENSOR_MUL_ADD_LOOP(TYPE)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  \
+	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *a_data_ = (const TYPE *)a->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *b_data_ = (const TYPE *)b->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		TYPE *out_data_ = (TYPE *)out->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+		size_t idx_[MAX_DIMS] = {0};                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+		do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+			out_data_[index_to_offset(resulting_ndims, out_broadcasted_op_strides, idx_)] += a_data_[index_to_offset(resulting_ndims, a_broadcasted_op_strides, idx_)] * b_data_[index_to_offset(resulting_ndims, b_broadcasted_op_strides, idx_)];                                                                                                                                                                                                                                                                \
+		} while (index_advance(resulting_ndims, resulting_dims, idx_));                                                                                                                                                                                                                                                                                                                                                                                                                                            \
+	} while (false)
+
+enum tensor_status tensor_mul_add_to(const struct tensor *a, const struct tensor *b, struct tensor *out) {
+	CHECK_OR_RETURN_STATUS(a != NULL, TENSOR_ERR_ARGUMENT, "tensor 'a' set to NULL");
+	CHECK_OR_RETURN_STATUS(b != NULL, TENSOR_ERR_ARGUMENT, "tensor 'b' set to NULL");
+	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "tensor 'out' set to NULL");
+	CHECK_OR_RETURN_STATUS(a->dtype == b->dtype && out->dtype == a->dtype, TENSOR_ERR_DTYPE, "all three tensors must have the same type, got tensor 'a' %d, tensor 'b' %d and tensor 'out' %d", (int)a->dtype, (int)b->dtype, (int)out->dtype);
+	CHECK_OR_RETURN_STATUS(out->st != a->st && out->st != b->st, TENSOR_ERR_LAYOUT, "out must not share storage with a or b");
+	for (size_t j = out->ndims; j-- > 0;) {
+		CHECK_OR_RETURN_STATUS(out->strides[j] != 0, TENSOR_ERR_LAYOUT, "broadcasted tensor is an expanded view, cannot write to it");
+	}
+
+	size_t resulting_ndims = 0;
+	size_t resulting_dims[MAX_DIMS] = {0};
+	enum tensor_status s = compute_broadcast_tensor_shape(a, b, &resulting_ndims, resulting_dims);
+	if (s != TENSOR_OK) {
+		return s;
+	}
+
+	size_t a_broadcasted_op_strides[MAX_DIMS] = {0};
+	s = compute_expanded_strides(a->ndims, a->dims, a->strides, resulting_ndims, resulting_dims, a_broadcasted_op_strides);
+	if (s != TENSOR_OK) {
+		return s;
+	}
+	size_t b_broadcasted_op_strides[MAX_DIMS] = {0};
+	s = compute_expanded_strides(b->ndims, b->dims, b->strides, resulting_ndims, resulting_dims, b_broadcasted_op_strides);
+	if (s != TENSOR_OK) {
+		return s;
+	}
+	size_t out_broadcasted_op_strides[MAX_DIMS] = {0};
+	s = compute_expanded_strides(out->ndims, out->dims, out->strides, resulting_ndims, resulting_dims, out_broadcasted_op_strides);
+	if (s != TENSOR_OK) {
+		return s;
+	}
+
+	DISPATCH_FN_BODY_FOR_DTYPES(a->dtype, TENSOR_MUL_ADD_LOOP);
+	return TENSOR_OK;
+}
+
+#undef TENSOR_MUL_ADD_LOOP
+
 /* sums every element of src into the single cell of out, ACCUMULATOR is wider than TYPE for floats */
 #define SUM_ALL_LOOP(TYPE, ACCUMULATOR)                                                                                                                                                                                                                                                                                                                                                                                                                                                                            \
 	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
