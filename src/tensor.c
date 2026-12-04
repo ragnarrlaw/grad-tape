@@ -16,6 +16,10 @@
 #define MAXIMUM(x, y) (((x) != (x)) ? (x) : ((y) != (y)) ? (y) : ((x) > (y) ? (x) : (y)))
 #define MINIMUM(x, y) (((x) != (x)) ? (x) : ((y) != (y)) ? (y) : ((x) < (y) ? (x) : (y)))
 
+static inline double sigmoid_f64(double x);
+static inline float sigmoid_f32(float x);
+#define SIGMOID(x) _Generic((x), float: sigmoid_f32, double: sigmoid_f64)(x)
+
 #define SCALAR_OP_CONTIGUOUS_LOOP(TYPE, EXPRESSION)                                                                                                                                                                                                                                                                                                                                                                                                                                                                \
 	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
 		const TYPE *src_data_ = (const TYPE *)src->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
@@ -133,6 +137,9 @@
 		break;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
 	case TENSOR_UNARY_OP_RELU:                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
 		LOOP(TYPE, MAXIMUM(x, (TYPE)0));                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		break;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+	case TENSOR_UNARY_OP_SIGMOID:                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  \
+		LOOP(TYPE, SIGMOID(x));                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    \
 		break;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
 	}
 
@@ -1717,6 +1724,44 @@ enum tensor_status tensor_tanh_backward_add_to(const struct tensor *output, cons
 
 #undef TANH_BACKWARD_LOOP
 
+enum tensor_status tensor_sigmoid(const struct tensor *src, struct tensor *out) { return tensor_unary_op(src, out, TENSOR_UNARY_OP_SIGMOID); }
+
+#define SIGMOID_BACKWARD_LOOP(TYPE)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                \
+	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		const TYPE *output_data_ = (const TYPE *)output->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                 \
+		const TYPE *grad_out_data_ = (const TYPE *)grad_out->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                             \
+		TYPE *grad_in_data_ = (TYPE *)grad_in->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		size_t idx_[MAX_DIMS] = {0};                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+		do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+			const TYPE y_ = output_data_[index_to_offset(output->ndims, output->strides, idx_)];                                                                                                                                                                                                                                                                                                                                                                                                                   \
+			grad_in_data_[index_to_offset(grad_in->ndims, grad_in->strides, idx_)] += grad_out_data_[index_to_offset(grad_out->ndims, grad_out->strides, idx_)] * ((y_) * ((TYPE)1 - (y_)));                                                                                                                                                                                                                                                                                                                       \
+		} while (index_advance(output->ndims, output->dims, idx_));                                                                                                                                                                                                                                                                                                                                                                                                                                                \
+	} while (0)
+
+// grad_out means the gradient coming in, the grad_in means what we calculate to send back - grad_in += grad_out * (output * (1 - output)), using sigmoid's own output
+enum tensor_status tensor_sigmoid_backward_add_to(const struct tensor *output, const struct tensor *grad_out, struct tensor *grad_in) {
+	CHECK_OR_RETURN_STATUS(output != NULL, TENSOR_ERR_ARGUMENT, "output tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(grad_out != NULL, TENSOR_ERR_ARGUMENT, "gradient of the output set to NULL");
+	CHECK_OR_RETURN_STATUS(grad_in != NULL, TENSOR_ERR_ARGUMENT, "gradient of the input set to NULL");
+	CHECK_OR_RETURN_STATUS(output->dtype == grad_out->dtype && output->dtype == grad_in->dtype, TENSOR_ERR_DTYPE, "output and both gradients must have the same type");
+	CHECK_OR_RETURN_STATUS(output->ndims == grad_out->ndims && output->ndims == grad_in->ndims, TENSOR_ERR_SHAPE, "output and both gradients must have the same number of dimensions");
+	for (size_t i = output->ndims; i-- > 0;) {
+		CHECK_OR_RETURN_STATUS(output->dims[i] == grad_out->dims[i] && output->dims[i] == grad_in->dims[i], TENSOR_ERR_SHAPE, "shapes differ at dimension %zu: output %zu, gradient of the output %zu, gradient of the input %zu", i, output->dims[i], grad_out->dims[i], grad_in->dims[i]);
+		CHECK_OR_RETURN_STATUS(grad_in->strides[i] != 0, TENSOR_ERR_LAYOUT, "gradient of the input is an expanded view, cannot write to it");
+	}
+
+	switch (output->dtype) {
+	case DATA_TYPE_FLOAT32:
+		SIGMOID_BACKWARD_LOOP(float);
+		break;
+	default:
+		SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_DTYPE, "sigmoid backward needs a floating type, got %d", (int)output->dtype);
+	}
+	return TENSOR_OK;
+}
+
+#undef SIGMOID_BACKWARD_LOOP
+
 #define MSE_LOOP(TYPE, ACCUMULATOR)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                \
 	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
 		const TYPE *prediction_data_ = (const TYPE *)prediction->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                         \
@@ -2568,6 +2613,22 @@ cleanup:
 #undef META_DATA_HEADER_ALIGNMENT
 #undef META_DATA_HEADER_PREFIX_SIZE
 #undef MAGIC_BYTES
+
+static inline float sigmoid_f32(float x) {
+	if (x >= 0.0f) {
+		return 1.0f / (1.0f + expf(-x));
+	}
+	const float z = expf(x);
+	return z / (1.0f + z);
+}
+
+static inline double sigmoid_f64(double x) {
+	if (x >= 0.0) {
+		return 1.0 / (1.0 + exp(-x));
+	}
+	const double z = exp(x);
+	return z / (1.0 + z);
+}
 
 /* ------------------------------------------------------------------------------------------------------------------------ */
 /* ------------------------------------------------------------------------------------------------------------------------ */

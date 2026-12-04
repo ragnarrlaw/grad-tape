@@ -493,6 +493,108 @@ struct node *node_op_tanh(struct tape *t, struct node *x) {
 	return n;
 }
 
+struct node *node_op_sigmoid(struct tape *t, struct node *x) {
+	CHECK_OR_RETURN_NULL(t != NULL, TENSOR_ERR_ARGUMENT, "tape argument is set to NULL");
+	CHECK_OR_RETURN_NULL(x != NULL, TENSOR_ERR_ARGUMENT, "input node 'x' is set to NULL");
+	CHECK_OR_RETURN_NULL(x->value != NULL, TENSOR_ERR_ARGUMENT, "values tensor of node 'x' is set to NULL");
+
+	struct tensor *values = tensor_init(x->value->dtype, x->value->ndims, x->value->dims);
+	if (values == NULL) {
+		return NULL;
+	}
+
+	enum tensor_status s = tensor_sigmoid(x->value, values);
+	if (s != TENSOR_OK) {
+		tensor_free(values);
+		return NULL;
+	}
+
+	struct tensor *grads = NULL;
+	bool requires_grad = x->requires_grad;
+	if (requires_grad == true) {
+		grads = tensor_init_zero(x->value->dtype, x->value->ndims, x->value->dims);
+		if (grads == NULL) {
+			tensor_free(values);
+			return NULL;
+		}
+	}
+
+	struct node *n = node_init();
+	if (n == NULL) {
+		tensor_free(grads);
+		tensor_free(values);
+		return NULL;
+	}
+
+	if (tape_add_node(t, n) != TENSOR_OK) {
+		tensor_free(grads);
+		tensor_free(values);
+		free(n);
+		return NULL;
+	}
+
+	n->requires_grad = requires_grad;
+	n->value = values;
+	n->gradient = grads;
+	n->parents[0] = x;
+	n->input_count = 1;
+	n->op = NODE_OP_SIGMOID;
+	n->saved = NULL;
+	return n;
+}
+
+struct node *node_op_sum_all(struct tape *t, struct node *x) {
+	CHECK_OR_RETURN_NULL(t != NULL, TENSOR_ERR_ARGUMENT, "tape argument is set to NULL");
+	CHECK_OR_RETURN_NULL(x != NULL, TENSOR_ERR_ARGUMENT, "input node 'x' is set to NULL");
+	CHECK_OR_RETURN_NULL(x->value != NULL, TENSOR_ERR_ARGUMENT, "values tensor of node 'x' is set to NULL");
+
+	struct tensor *values = tensor_init(x->value->dtype, 2, (size_t[2]){1, 1});
+	if (values == NULL) {
+		return NULL;
+	}
+
+	enum tensor_status s = tensor_sum_all(x->value, values);
+	if (s != TENSOR_OK) {
+		tensor_free(values);
+		return NULL;
+	}
+
+	struct tensor *grads = NULL;
+	bool requires_grad = x->requires_grad;
+	if (requires_grad == true) {
+		grads = tensor_init_zero(x->value->dtype, x->value->ndims, x->value->dims);
+		if (grads == NULL) {
+			tensor_free(values);
+			return NULL;
+		}
+	}
+
+	struct node *n = node_init();
+	if (n == NULL) {
+		tensor_free(grads);
+		tensor_free(values);
+		return NULL;
+	}
+
+	if (tape_add_node(t, n) != TENSOR_OK) {
+		tensor_free(grads);
+		tensor_free(values);
+		free(n);
+		return NULL;
+	}
+
+	n->requires_grad = requires_grad;
+	n->value = values;
+	n->gradient = grads;
+	n->parents[0] = x;
+	n->input_count = 1;
+	n->op = NODE_OP_SUM_ALL;
+	n->saved = NULL;
+	return n;
+
+	return NULL;
+}
+
 struct node *node_op_mse(struct tape *t, struct node *y_hat, struct node *y) {
 	CHECK_OR_RETURN_NULL(t != NULL, TENSOR_ERR_ARGUMENT, "tape argument is set to NULL");
 	CHECK_OR_RETURN_NULL(y_hat != NULL, TENSOR_ERR_ARGUMENT, "input node with prediction values is set to NULL");
@@ -781,6 +883,28 @@ enum tensor_status tape_backward(struct tape *t, struct node *loss) {
 			for (size_t j = 0; j < t->list[i]->input_count; j++) {
 				if (n->parents[j]->requires_grad) {
 					s = tensor_tanh_backward_add_to(n->value, n->gradient, n->parents[j]->gradient);
+					if (s != TENSOR_OK) {
+						return s;
+					}
+				}
+			}
+		}; break;
+		case NODE_OP_SIGMOID: {
+			for (size_t j = 0; j < t->list[i]->input_count; j++) {
+				if (n->parents[j]->requires_grad) {
+					s = tensor_sigmoid_backward_add_to(n->value, n->gradient, n->parents[j]->gradient);
+					if (s != TENSOR_OK) {
+						return s;
+					}
+				}
+			}
+		}; break;
+		case NODE_OP_SUM_ALL: {
+			float gradient_of_output = 0.0f;
+			tensor_item_f32(n->gradient, &gradient_of_output);
+			for (size_t j = 0; j < t->list[i]->input_count; j++) {
+				if (n->parents[j]->requires_grad) {
+					s = tensor_scalar_op_f32(n->parents[j]->gradient, n->parents[j]->gradient, gradient_of_output, TENSOR_BINARY_OP_ADD);
 					if (s != TENSOR_OK) {
 						return s;
 					}
