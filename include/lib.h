@@ -37,6 +37,7 @@ void rng_shuffle_i64_array(struct rand_state *r, int64_t *arr, size_t n);
 
 enum tensor_unary_op_type {
 	TENSOR_UNARY_OP_SQUARE,
+	TENSOR_UNARY_OP_SIGMOID,
 	TENSOR_UNARY_OP_TANH,
 	TENSOR_UNARY_OP_RELU,
 };
@@ -167,6 +168,8 @@ struct node *node_op_sub(struct tape *t, struct node *a, struct node *b);
 struct node *node_op_mul(struct tape *t, struct node *a, struct node *b);
 struct node *node_op_tanh(struct tape *t, struct node *x);
 struct node *node_op_relu(struct tape *t, struct node *x);
+struct node *node_op_sigmoid(struct tape *t, struct node *x);
+struct node *node_op_sum_all(struct tape *t, struct node *x);
 struct node *node_op_softmax_cross_entropy_hard_labels(struct tape *t, struct node *logits, struct node *labels); /* labels -> int64 */
 struct node *node_op_softmax_cross_entropy_soft_labels(struct tape *t, struct node *logits, struct node *targets);
 struct node *node_op_mse(struct tape *t, struct node *y_hat, struct node *y); // y_hat is the prediction
@@ -183,6 +186,8 @@ struct tensor *tensor_init(enum tensor_data_type dtype, const size_t ndims, cons
 struct tensor *tensor_init_bias(enum tensor_data_type dtype, size_t n_outputs);
 struct tensor *tensor_init_fill_f32(size_t ndims, const size_t *dims, float value);
 struct tensor *tensor_init_fill_i64(size_t ndims, const size_t *dims, int64_t value);
+struct tensor *tensor_init_from_f32_array(size_t ndims, const size_t *dims, size_t arr_len, const float *arr);
+struct tensor *tensor_init_from_i64_array(size_t ndims, const size_t *dims, size_t arr_len, const int64_t *arr);
 struct tensor *tensor_init_zero(enum tensor_data_type dtype, const size_t ndims, const size_t *dims);
 struct tensor *tensor_init_one(enum tensor_data_type dtype, const size_t ndims, const size_t *dims);
 struct tensor *tensor_init_eye(enum tensor_data_type dtype, const size_t ndims, const size_t *dims);
@@ -238,6 +243,8 @@ enum tensor_status tensor_sum_over_broadcast_axes_add_to(const struct tensor *sr
 enum tensor_status tensor_sum_over_broadcast_axes_scale_add_to(const struct tensor *src, double scale, struct tensor *dst);
 enum tensor_status tensor_mul_add_to(const struct tensor *a, const struct tensor *b, struct tensor *out);
 enum tensor_status tensor_sum_all(const struct tensor *src, struct tensor *out);
+enum tensor_status tensor_sigmoid(const struct tensor *src, struct tensor *out);
+enum tensor_status tensor_sigmoid_backward_add_to(const struct tensor *output, const struct tensor *grad_out, struct tensor *grad_in);
 enum tensor_status tensor_relu(const struct tensor *src, struct tensor *out);
 enum tensor_status tensor_relu_backward_add_to(const struct tensor *input, const struct tensor *grad_out, struct tensor *grad_in); // grad_out means the gradient coming in, the grad_in means what we calculate to send back
 enum tensor_status tensor_tanh(const struct tensor *src, struct tensor *out);
