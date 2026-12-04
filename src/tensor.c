@@ -429,6 +429,52 @@ struct tensor *tensor_init_rand_glorot_normal_f32(struct rand_state *rs, size_t 
 	return tensor_init_rand_normal_f32(rs, ndims, dims, 0.0f, stddev);
 }
 
+struct tensor *tensor_init_from_f32_array(size_t ndims, const size_t *dims, size_t arr_len, const float *arr) {
+	CHECK_OR_RETURN_NULL(ndims >= 2, TENSOR_ERR_ARGUMENT, "number of dimensions must be greater than or equal to 2, got %zu", ndims);
+	CHECK_OR_RETURN_NULL(dims != NULL, TENSOR_ERR_ARGUMENT, "dimensions array set to NULL");
+	CHECK_OR_RETURN_NULL(arr_len > 0, TENSOR_ERR_ARGUMENT, "number of elements in the array must be greater than zero, got %zu", arr_len);
+	CHECK_OR_RETURN_NULL(arr != NULL, TENSOR_ERR_ARGUMENT, "array with the tensor values is set to NULL");
+
+	size_t n_elements = 0;
+	enum tensor_status s = calculate_total_elements(ndims, dims, &n_elements);
+	if (s != TENSOR_OK) {
+		return NULL;
+	}
+	CHECK_OR_RETURN_NULL(n_elements == arr_len, TENSOR_ERR_ARGUMENT, "number of elements in the resulting tensor for the given dimensions doesn't match the number of elements on the array, array: %zu, dimension elements: %zu", arr_len, n_elements);
+
+	struct tensor *t = tensor_init(DATA_TYPE_FLOAT32, ndims, dims);
+	if (t == NULL) {
+		return NULL;
+	}
+
+	memcpy(t->data_ptr, arr, sizeof(float) * arr_len);
+
+	return t;
+}
+
+struct tensor *tensor_init_from_i64_array(size_t ndims, const size_t *dims, size_t arr_len, const int64_t *arr) {
+	CHECK_OR_RETURN_NULL(ndims >= 2, TENSOR_ERR_ARGUMENT, "number of dimensions must be greater than or equal to 2, got %zu", ndims);
+	CHECK_OR_RETURN_NULL(dims != NULL, TENSOR_ERR_ARGUMENT, "dimensions array set to NULL");
+	CHECK_OR_RETURN_NULL(arr_len > 0, TENSOR_ERR_ARGUMENT, "number of elements in the array must be greater than zero, got %zu", arr_len);
+	CHECK_OR_RETURN_NULL(arr != NULL, TENSOR_ERR_ARGUMENT, "array with the tensor values is set to NULL");
+
+	size_t n_elements = 0;
+	enum tensor_status s = calculate_total_elements(ndims, dims, &n_elements);
+	if (s != TENSOR_OK) {
+		return NULL;
+	}
+	CHECK_OR_RETURN_NULL(n_elements == arr_len, TENSOR_ERR_ARGUMENT, "number of elements in the resulting tensor for the given dimensions doesn't match the number of elements on the array, array: %zu, dimension elements: %zu", arr_len, n_elements);
+
+	struct tensor *t = tensor_init(DATA_TYPE_INT64, ndims, dims);
+	if (t == NULL) {
+		return NULL;
+	}
+
+	memcpy(t->data_ptr, arr, sizeof(int64_t) * arr_len);
+
+	return t;
+}
+
 enum tensor_status tensor_fill_in_place_f32(struct tensor *t, float value) {
 	CHECK_OR_RETURN_STATUS(t != NULL, TENSOR_ERR_ARGUMENT, "input tensor set to NULL");
 	CHECK_OR_RETURN_STATUS(t->dtype == DATA_TYPE_FLOAT32, TENSOR_ERR_DTYPE, "tensor dtype mismatch cannot perform the operation, required, %d dtype got, %d", DATA_TYPE_FLOAT32, (int)t->dtype);
