@@ -55,6 +55,7 @@ enum node_operation {
 	NODE_OP_ADD,
 	NODE_OP_SUB,
 	NODE_OP_MUL,
+	NODE_OP_SCALE,
 	NODE_OP_MATMUL,
 	NODE_OP_RELU,
 	NODE_OP_TANH,
@@ -65,6 +66,18 @@ enum node_operation {
 	NODE_OP_SOFTMAX_CE_SOFT_LABELS,
 };
 
+union node_op_settings {
+	struct {
+		double factor;
+	} scale;
+	struct {
+		int64_t axis;
+	} reduce;
+	struct {
+		int64_t stride[2], padding[2];
+	} conv2d;
+};
+
 struct node {
 	struct tensor *value;
 	struct tensor *gradient;
@@ -73,6 +86,7 @@ struct node {
 	bool requires_grad;
 	enum node_operation op;
 	struct tensor *saved;
+	union node_op_settings node_op_settings;
 };
 
 /** only tape and the model are the sole owners of the nodes, to avoid double free scenarios these constructors and destructor kept private */

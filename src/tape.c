@@ -591,8 +591,74 @@ struct node *node_op_sum_all(struct tape *t, struct node *x) {
 	n->op = NODE_OP_SUM_ALL;
 	n->saved = NULL;
 	return n;
+}
 
-	return NULL;
+struct node *node_op_scale(struct tape *t, struct node *x, double scale) {
+	CHECK_OR_RETURN_NULL(t != NULL, TENSOR_ERR_ARGUMENT, "tape argument is set to NULL");
+	CHECK_OR_RETURN_NULL(x != NULL, TENSOR_ERR_ARGUMENT, "input node 'x' is set to NULL");
+	CHECK_OR_RETURN_NULL(x->value != NULL, TENSOR_ERR_ARGUMENT, "values tensor of node 'x' is set to NULL");
+
+	struct tensor *values = tensor_init(x->value->dtype, x->value->ndims, x->value->dims);
+	if (values == NULL) {
+		return NULL;
+	}
+	enum tensor_status s = TENSOR_OK;
+
+	switch (x->value->dtype) {
+	case DATA_TYPE_FLOAT32: {
+		s = tensor_scalar_op_f32(x->value, values, (float)scale, TENSOR_BINARY_OP_MUL);
+	}; break;
+	case DATA_TYPE_INT64: {
+		if (scale != trunc(scale)) {
+			tensor_free(values);
+			SET_ERROR_AND_RETURN_VALUE(TENSOR_ERR_ARGUMENT, NULL, "operation truncates the decimal portion of the scalar given, given: %lf, truncates to: %lf", scale, trunc(scale));
+		}
+		s = tensor_scalar_op_i64(x->value, values, (int64_t)scale, TENSOR_BINARY_OP_MUL);
+	}; break;
+	default: {
+		tensor_free(values);
+		SET_ERROR_AND_RETURN_VALUE(TENSOR_ERR_DTYPE, NULL, "unkown datatype, got %d", (int)x->value->dtype);
+	}; break;
+	}
+
+	if (s != TENSOR_OK) {
+		tensor_free(values);
+		return NULL;
+	}
+
+	struct tensor *grads = NULL;
+	bool requires_grad = x->requires_grad;
+	if (requires_grad == true) {
+		grads = tensor_init_zero(x->value->dtype, x->value->ndims, x->value->dims);
+		if (grads == NULL) {
+			tensor_free(values);
+			return NULL;
+		}
+	}
+
+	struct node *n = node_init();
+	if (n == NULL) {
+		tensor_free(grads);
+		tensor_free(values);
+		return NULL;
+	}
+
+	if (tape_add_node(t, n) != TENSOR_OK) {
+		tensor_free(grads);
+		tensor_free(values);
+		free(n);
+		return NULL;
+	}
+
+	n->requires_grad = requires_grad;
+	n->value = values;
+	n->gradient = grads;
+	n->parents[0] = x;
+	n->input_count = 1;
+	n->op = NODE_OP_SCALE;
+	n->node_op_settings.scale.factor = scale;
+	n->saved = NULL;
+	return n;
 }
 
 struct node *node_op_mse(struct tape *t, struct node *y_hat, struct node *y) {
@@ -866,6 +932,16 @@ enum tensor_status tape_backward(struct tape *t, struct node *loss) {
 				s = tensor_mul_add_to(n->gradient, n->parents[0]->value, n->parents[1]->gradient);
 				if (s != TENSOR_OK) {
 					return s;
+				}
+			}
+		}; break;
+		case NODE_OP_SCALE: {
+			for (size_t j = 0; j < t->list[i]->input_count; j++) {
+				if (n->parents[j]->requires_grad) {
+					s = tensor_sum_over_broadcast_axes_scale_add_to(n->gradient, n->node_op_settings.scale.factor, n->parents[j]->gradient);
+					if (s != TENSOR_OK) {
+						return s;
+					}
 				}
 			}
 		}; break;

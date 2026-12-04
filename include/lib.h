@@ -166,6 +166,7 @@ struct node *node_op_matmul(struct tape *t, struct node *a, struct node *b);
 struct node *node_op_add(struct tape *t, struct node *a, struct node *b);
 struct node *node_op_sub(struct tape *t, struct node *a, struct node *b);
 struct node *node_op_mul(struct tape *t, struct node *a, struct node *b);
+struct node *node_op_scale(struct tape *t, struct node *x, double scale);
 struct node *node_op_tanh(struct tape *t, struct node *x);
 struct node *node_op_relu(struct tape *t, struct node *x);
 struct node *node_op_sigmoid(struct tape *t, struct node *x);
