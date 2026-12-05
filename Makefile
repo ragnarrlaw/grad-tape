@@ -12,6 +12,8 @@ SOURCES := src/error.c \
            src/storage.c \
            src/tensor.c \
            src/tape.c \
+           src/json/json.c \
+           src/json/parser.c \
            src/grad_checker.c \
            src/rand_state.c
 
