@@ -2507,15 +2507,15 @@ struct tensor *tensor_load_npy(const char *path) {
 	CHECK_OR_RETURN_NULL(fp != NULL, TENSOR_ERR_IO, "cannot open file %s for saving the tensor", path);
 
 	char magic[6];
-	CHECK_OR_GOTO(fread(magic, sizeof(uint8_t), 6, fp) == 6, cleanup, TENSOR_ERR_IO, "error file reading the magic from the meta data header of the file");
-	CHECK_OR_GOTO(memcmp(magic, MAGIC_BYTES, 6) == 0, cleanup, TENSOR_ERR_ARGUMENT, "the file isn't in valid npy v1.0.0 format, magic bytes required %s, got %s", MAGIC_BYTES, magic);
+	CHECK_OR_GOTO(fread(magic, sizeof(uint8_t), 6, fp) == 6, cleanup, TENSOR_ERR_FORMAT, "error file reading the magic from the meta data header of the file");
+	CHECK_OR_GOTO(memcmp(magic, MAGIC_BYTES, 6) == 0, cleanup, TENSOR_ERR_FORMAT, "the file isn't in valid npy v1.0.0 format, magic bytes required %s, got %s", MAGIC_BYTES, magic);
 
 	uint8_t version[2] = {0};
-	CHECK_OR_GOTO(fread(version, sizeof(uint8_t), 2, fp) == 2, cleanup, TENSOR_ERR_IO, "error file reading the npy version from the meta data header of the file");
+	CHECK_OR_GOTO(fread(version, sizeof(uint8_t), 2, fp) == 2, cleanup, TENSOR_ERR_FORMAT, "error file reading the npy version from the meta data header of the file");
 	CHECK_OR_GOTO(version[0] == 1 && version[1] == 0, cleanup, TENSOR_ERR_ARGUMENT, "the file isn't in valid npy v1.0.0 format, version miss match, got major version: %x minor version: %x", version[0], version[1]);
 
 	uint16_t config_length = 0;
-	CHECK_OR_GOTO(fread(&config_length, sizeof(uint8_t), 2, fp) == 2, cleanup, TENSOR_ERR_IO, "error file reading the config length from the meta data header of the file");
+	CHECK_OR_GOTO(fread(&config_length, sizeof(uint8_t), 2, fp) == 2, cleanup, TENSOR_ERR_FORMAT, "error file reading the config length from the meta data header of the file");
 	CHECK_OR_GOTO(config_length > 0, cleanup, TENSOR_ERR_ARGUMENT, "length of the configuration string must be greater than zero, got %u", config_length);
 	CHECK_OR_GOTO(config_length < UINT16_MAX, cleanup, TENSOR_ERR_ARGUMENT, "length of the configuration string must be less than %u, got %u", UINT16_MAX, config_length);
 
@@ -2525,9 +2525,9 @@ struct tensor *tensor_load_npy(const char *path) {
 	config[config_length] = '\0';
 
 	char *p = strstr(config, "'descr'");
-	CHECK_OR_GOTO(p != NULL, cleanup, TENSOR_ERR_IO, "config doesn't contain descr field");
+	CHECK_OR_GOTO(p != NULL, cleanup, TENSOR_ERR_FORMAT, "config doesn't contain descr field");
 	p = strchr(p, ':');
-	CHECK_OR_GOTO(p != NULL, cleanup, TENSOR_ERR_IO, "malformed descr field");
+	CHECK_OR_GOTO(p != NULL, cleanup, TENSOR_ERR_FORMAT, "malformed descr field");
 
 	char descr[16] = {0};
 	CHECK_OR_GOTO(sscanf(p + 1, " '%15[^']'", descr) == 1 || sscanf(p + 1, " \"%15[^\"]\"", descr) == 1, cleanup, TENSOR_ERR_IO, "failed to parse descr value");
@@ -2546,17 +2546,17 @@ struct tensor *tensor_load_npy(const char *path) {
 	}
 
 	p = strstr(config, "'fortran_order'");
-	CHECK_OR_GOTO(p != NULL, cleanup, TENSOR_ERR_IO, "config doesn't contain fortran_order field");
+	CHECK_OR_GOTO(p != NULL, cleanup, TENSOR_ERR_FORMAT, "config doesn't contain fortran_order field");
 	p = strchr(p, ':');
-	CHECK_OR_GOTO(p != NULL, cleanup, TENSOR_ERR_IO, "malformed fortran_order field");
+	CHECK_OR_GOTO(p != NULL, cleanup, TENSOR_ERR_FORMAT, "malformed fortran_order field");
 
 	char order[16] = {0};
-	CHECK_OR_GOTO(sscanf(p + 1, " %15[A-Za-z]", order) == 1 && strcmp(order, "False") == 0, cleanup, TENSOR_ERR_IO, "unsupported or malformed fortran_order");
+	CHECK_OR_GOTO(sscanf(p + 1, " %15[A-Za-z]", order) == 1 && strcmp(order, "False") == 0, cleanup, TENSOR_ERR_FORMAT, "unsupported or malformed fortran_order");
 
 	p = strstr(config, "'shape'");
-	CHECK_OR_GOTO(p != NULL, cleanup, TENSOR_ERR_IO, "config doesn't contain shape field");
+	CHECK_OR_GOTO(p != NULL, cleanup, TENSOR_ERR_FORMAT, "config doesn't contain shape field");
 	p = strchr(p, '(');
-	CHECK_OR_GOTO(p != NULL, cleanup, TENSOR_ERR_IO, "malformed shape field");
+	CHECK_OR_GOTO(p != NULL, cleanup, TENSOR_ERR_FORMAT, "malformed shape field");
 	p++;
 
 	size_t dims[MAX_DIMS];
@@ -2567,25 +2567,25 @@ struct tensor *tensor_load_npy(const char *path) {
 		if (*p == ')')
 			break;
 
-		CHECK_OR_GOTO(ndim < MAX_DIMS, cleanup, TENSOR_ERR_IO, "too many dimensions");
-		CHECK_OR_GOTO(*p >= '0' && *p <= '9', cleanup, TENSOR_ERR_IO, "invalid shape dimension");
+		CHECK_OR_GOTO(ndim < MAX_DIMS, cleanup, TENSOR_ERR_FORMAT, "too many dimensions");
+		CHECK_OR_GOTO(*p >= '0' && *p <= '9', cleanup, TENSOR_ERR_FORMAT, "invalid shape dimension");
 
 		char *end = NULL;
 		dims[ndim++] = (size_t)strtoull(p, &end, 10);
-		CHECK_OR_GOTO(end != p, cleanup, TENSOR_ERR_IO, "failed to parse shape dimension");
+		CHECK_OR_GOTO(end != p, cleanup, TENSOR_ERR_FORMAT, "failed to parse shape dimension");
 		p = end;
 	}
-	CHECK_OR_GOTO(*p == ')', cleanup, TENSOR_ERR_IO, "unterminated shape tuple");
+	CHECK_OR_GOTO(*p == ')', cleanup, TENSOR_ERR_FORMAT, "unterminated shape tuple");
 
-	CHECK_OR_GOTO(config[config_length - 1] == '\n', cleanup, TENSOR_ERR_IO, "config block on the header is missing the new line separator");
+	CHECK_OR_GOTO(config[config_length - 1] == '\n', cleanup, TENSOR_ERR_FORMAT, "config block on the header is missing the new line separator");
 
 	size_t n_elements = 0;
-	CHECK_OR_GOTO(calculate_total_elements(ndim, dims, &n_elements) == TENSOR_OK, cleanup, TENSOR_ERR_OVERFLOW, "cannot allocate a tensor, total number of element count exceed the size_t max: %zu", SIZE_MAX);
+	CHECK_OR_GOTO(calculate_total_elements(ndim, dims, &n_elements) == TENSOR_OK, cleanup, TENSOR_ERR_SHAPE, "cannot allocate a tensor, total number of element count exceed the size_t max: %zu", SIZE_MAX);
 
 	t = tensor_init_zero(dtype, ndim, dims);
 	CHECK_OR_GOTO(t != NULL, cleanup, TENSOR_ERR_ALLOC, "failed to allocate the tensor of size ");
 	size_t n = fread(t->data_ptr, element_size, n_elements, fp);
-	CHECK_OR_GOTO(n == n_elements, cleanup, TENSOR_ERR_IO, "tensor dimension have more elements than the actual bytes in the file, expected: %zu got: %d", n_elements, (int)(n / element_size));
+	CHECK_OR_GOTO(n == n_elements, cleanup, TENSOR_ERR_SHAPE, "tensor dimension have more elements than the actual bytes in the file, expected: %zu got: %d", n_elements, (int)(n / element_size));
 
 	fclose(fp);
 	return t;
