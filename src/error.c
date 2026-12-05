@@ -60,6 +60,8 @@ const char *tensor_status_name(enum tensor_status status) {
 		return "INTERNAL";
 	case TENSOR_ERR_DTYPE:
 		return "DATA_TYPE";
+	case TENSOR_ERR_FORMAT:
+		return "FORMAT";
 	default:
 		return "UNKNOWN";
 	}
