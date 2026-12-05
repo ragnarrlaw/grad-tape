@@ -70,6 +70,7 @@ enum tensor_status {
 	TENSOR_ERR_IO,				/* a file couldn't be opened or read, or has the wrong format (the MNIST loader) */
 	TENSOR_ERR_NOT_IMPLEMENTED, /* a stub, so calling it fails loudly instead of doing nothing */
 	TENSOR_ERR_DTYPE,			/* data type errors */
+	TENSOR_ERR_FORMAT,			/* for any format related errors in IO */
 	TENSOR_ERR_INTERNAL,		/* a bug inside the library (used by INTERNAL_ASSERT just before it aborts) */
 };
 
@@ -150,6 +151,8 @@ size_t model_parameter_count(const struct model *m);
 struct node *model_parameter_at(const struct model *m, size_t index); // for loops - zero-grad, SGD, the checker
 enum tensor_status model_zero_grad(struct model *m);
 enum tensor_status model_sgd_update(struct model *m, double learning_rate);
+enum tensor_status model_save_safetensors(const struct model *m, const char *path);
+enum tensor_status model_load_safetensors(struct model *m, const char *path);
 
 enum tensor_status grad_check(struct model *m, objective_fn fn, void *ctx_obj_fn, const struct gradient_check_config *cfg, struct gradient_check_report *out);
 void grad_check_report_status(const struct gradient_check_report *report);
