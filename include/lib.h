@@ -71,6 +71,7 @@ enum tensor_status {
 	TENSOR_ERR_NOT_IMPLEMENTED, /* a stub, so calling it fails loudly instead of doing nothing */
 	TENSOR_ERR_DTYPE,			/* data type errors */
 	TENSOR_ERR_FORMAT,			/* for any format related errors in IO */
+	TENSOR_ERR_VALUE,			/* for any value related errors in IO */
 	TENSOR_ERR_INTERNAL,		/* a bug inside the library (used by INTERNAL_ASSERT just before it aborts) */
 };
 
