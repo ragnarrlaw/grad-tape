@@ -7,6 +7,7 @@ BUILD  := build
 # if you make a new file add it to this as well
 SOURCES := src/error.c \
            src/internal.c \
+           src/rand_state.c \
            src/model.c \
            src/layer.c \
            src/storage.c \
@@ -15,7 +16,7 @@ SOURCES := src/error.c \
            src/json/json_writer.c \
            src/json/json_parser.c \
            src/grad_checker.c \
-           src/rand_state.c
+           src/safetensor.c
 
 # never edit these two lines
 OBJECTS      := $(SOURCES:src/%.c=$(BUILD)/%.o)
@@ -71,6 +72,12 @@ npy-format: $(SOURCES) examples/4-npy-format/save-tensor.c
 
 run-npy-format: npy-format
 	./build/save-tensor-npy-format
+
+safetensors-format: $(SOURCES) examples/5-safetensors/save-tests/save-model.c
+	$(CC) $(CFLAGS) $(SAN) $(SOURCES) examples/5-safetensors/save-tests/save-model.c -o build/safetensors-format -lm
+
+run-safetensors-format: safetensors-format
+	./build/safetensors-format
 
 .PHONY: clean test clean init
 -include $(OBJECTS:.o=.d) $(TEST_OBJECTS:.o=.d)
