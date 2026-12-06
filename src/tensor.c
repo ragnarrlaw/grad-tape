@@ -2419,7 +2419,7 @@ void tensor_print(struct tensor *t, char *label) {
 enum tensor_status tensor_save_npy(const struct tensor *t, const char *path) {
 	CHECK_OR_RETURN_STATUS(t != NULL, TENSOR_ERR_ARGUMENT, "input tensor set to NULL");
 	CHECK_OR_RETURN_STATUS(path != NULL, TENSOR_ERR_ARGUMENT, "path of the file is set to NULL");
-	CHECK_OR_RETURN_STATUS(strcmp(path, "") != 0, TENSOR_ERR_ARGUMENT, "path of the file is empty");
+	CHECK_OR_RETURN_STATUS(path[0] != '\0', TENSOR_ERR_ARGUMENT, "path of the file is empty");
 
 	FILE *fp = fopen(path, "wb");
 	CHECK_OR_RETURN_STATUS(fp != NULL, TENSOR_ERR_IO, "cannot open file %s for saving the tensor", path);
@@ -2497,7 +2497,7 @@ cleanup:
 
 struct tensor *tensor_load_npy(const char *path) {
 	CHECK_OR_RETURN_NULL(path != NULL, TENSOR_ERR_ARGUMENT, "path of the file is set to NULL");
-	CHECK_OR_RETURN_NULL(strcmp(path, "") != 0, TENSOR_ERR_ARGUMENT, "path of the file is empty");
+	CHECK_OR_RETURN_NULL(path[0] != '\0', TENSOR_ERR_ARGUMENT, "path of the file is empty");
 
 	FILE *fp = NULL;
 	struct tensor *t = NULL;
