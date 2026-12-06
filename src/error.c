@@ -62,6 +62,8 @@ const char *tensor_status_name(enum tensor_status status) {
 		return "DATA_TYPE";
 	case TENSOR_ERR_FORMAT:
 		return "FORMAT";
+	case TENSOR_ERR_VALUE:
+		return "VALUE";
 	default:
 		return "UNKNOWN";
 	}
