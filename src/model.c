@@ -2,6 +2,7 @@
 #include "lib.h"
 #include <math.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -130,18 +131,6 @@ enum tensor_status model_sgd_update(struct model *m, double learning_rate) {
 	return TENSOR_OK;
 }
 
-enum tensor_status model_save_safetensors(const struct model *m, const char *path) {
-	CHECK_OR_RETURN_STATUS(path != NULL, TENSOR_ERR_ARGUMENT, "path of the file is set to NULL");
-	CHECK_OR_RETURN_STATUS(strcmp(path, "") != 0, TENSOR_ERR_ARGUMENT, "path of the file is empty");
+enum tensor_status model_save_safetensors(const struct model *m, const char *path) { return save_safetensors(m, path); }
 
-	FILE *fp = fopen(path, "wb");
-	CHECK_OR_RETURN_STATUS(fp != NULL, TENSOR_ERR_IO, "cannot open file %s for saving the model", path);
-
-	return TENSOR_OK;
-}   
-
-/* fills an already-built model, matched by name */
-enum tensor_status model_load_safetensors(struct model *m, const char *path) {
-	return TENSOR_OK;
-}
-
+enum tensor_status model_load_safetensors(struct model *m, const char *path) { return load_safetensors(m, path); }

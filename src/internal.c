@@ -32,3 +32,36 @@ bool tensor_data_type_is_floating(enum tensor_data_type type) {
 	INTERNAL_ASSERT(false, "unknown data type %d", (int)type);
 	return false;
 }
+
+bool tensor_index_advance(const size_t ndims, const size_t *dims, size_t *idx) {
+	for (size_t j = ndims; j-- > 0;) {
+		idx[j]++;
+		if (idx[j] < dims[j]) {
+			return true;
+		}
+		idx[j] = 0;
+	}
+	return false;
+}
+
+/** returns the element offset from the data_ptr of the tensor */
+size_t tensor_index_to_offset(const size_t ndims, const size_t *strides, const size_t *idx) {
+	size_t tmp = 0;
+	for (size_t j = ndims; j-- > 0;) {
+		tmp += strides[j] * idx[j];
+	}
+	return tmp;
+}
+
+enum tensor_status tensor_calculate_total_elements(const size_t ndims, const size_t *dims, size_t *n_elements) {
+	CHECK_OR_RETURN_STATUS(ndims >= 2 && ndims <= MAX_DIMS, TENSOR_ERR_ARGUMENT, "number of dimensions should be greater than or equal to 2 and less than or equal to 8");
+	CHECK_OR_RETURN_STATUS(dims != NULL, TENSOR_ERR_ARGUMENT, "dimensions array set to NULL");
+	size_t total = 1;
+	for (size_t i = ndims; i-- > 0;) {
+		CHECK_OR_RETURN_STATUS(dims[i] != 0, TENSOR_ERR_ARGUMENT, "tensor dimension %zu set to zero", i);
+		CHECK_OR_RETURN_STATUS(total <= SIZE_MAX / dims[i], TENSOR_ERR_OVERFLOW, "total number of elements exceed the maximum number of permitted elements");
+		total *= dims[i];
+	}
+	*n_elements = total;
+	return TENSOR_OK;
+}

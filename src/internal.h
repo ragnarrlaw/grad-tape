@@ -6,6 +6,11 @@
 #include <stddef.h>
 #include <stdlib.h>
 
+// odometer extraction - one computes the index other advances the index
+bool tensor_index_advance(const size_t ndims, const size_t *dims, size_t *idx);
+size_t tensor_index_to_offset(const size_t ndims, const size_t *strides, const size_t *idx);
+enum tensor_status tensor_calculate_total_elements(const size_t ndims, const size_t *dims, size_t *n_elements);
+
 #define ALIGNMENT_WIDTH 32
 
 typedef uint8_t storage_flag;
@@ -117,6 +122,10 @@ struct model {
 	size_t parameter_count;
 	size_t parameter_capacity;
 };
+
+
+enum tensor_status load_safetensors(struct model *m, const char *path);
+enum tensor_status save_safetensors(const struct model *m, const char *path);
 
 #if defined(__GNUC__) || defined(__clang__)
 #define TENSOR_UNLIKELY(x) __builtin_expect(!!(x), 0)
