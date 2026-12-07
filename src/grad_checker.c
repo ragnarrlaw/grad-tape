@@ -2,8 +2,8 @@
 #include "lib.h"
 #include <math.h>
 #include <stddef.h>
-#include <string.h>
 #include <stdio.h>
+#include <string.h>
 
 static const struct gradient_check_config GRAD_CHECK_DEFAULT_F32 = {
 	.eps = 1e-3,
@@ -48,6 +48,10 @@ enum tensor_status grad_check(struct model *m, objective_fn obj_fn, void *ctx_ob
 	}
 
 	struct node *loss = obj_fn(ctx_obj_fn, t);
+	if (loss == NULL) {
+		tape_free(t);
+		return tensor_last_error()->status;
+	}
 	s = tape_backward(t, loss);
 	if (s != TENSOR_OK) {
 		tape_free(t);
@@ -148,7 +152,7 @@ enum tensor_status grad_check(struct model *m, objective_fn obj_fn, void *ctx_ob
 			}
 
 			double g_numerical = (nudge_up_loss - nudge_down_loss) / (2 * cfg->eps);
-			double absolute_error = fabsl(g_analytical - g_numerical);
+			double absolute_error = fabs(g_analytical - g_numerical);
 			double relative_error = ((double)absolute_error / fmax((double)fmax(fabs(g_analytical), fabs(g_numerical)), 1e-12));
 			double tolerance = cfg->atol + cfg->rtol * (double)fmax(fabs(g_analytical), fabs(g_numerical));
 			bool ok = isfinite(g_analytical) && isfinite(g_numerical) && (absolute_error <= tolerance);
@@ -215,7 +219,7 @@ void grad_check_report_status(const struct gradient_check_report *report) {
 	if (report->passed) {
 		printf("gradient check " COLOR_GREEN "passed" COLOR_RESET ", number of total checks performed: %zu.\n", report->n_checked);
 	} else {
-		printf( "gradient check " COLOR_RED "failed." COLOR_RESET "\n");
+		printf("gradient check " COLOR_RED "failed." COLOR_RESET "\n");
 		printf("number of checks failed: %zu out of total checks: %zu\n", report->n_failed, report->n_checked);
 		printf("gradients had non-finite values (Inf/NaN): %s\n", report->had_non_finite ? "true" : "false");
 		printf("maximum absolute error: %lf (largest |analytical - numerical| seen)\n", report->max_abs_err);
