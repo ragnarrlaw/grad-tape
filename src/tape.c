@@ -562,7 +562,7 @@ struct node *node_op_sum_all(struct tape *t, struct node *x) {
 	struct tensor *grads = NULL;
 	bool requires_grad = x->requires_grad;
 	if (requires_grad == true) {
-		grads = tensor_init_zero(x->value->dtype, x->value->ndims, x->value->dims);
+		grads = tensor_init_zero(x->value->dtype, 2, (size_t[2]){1, 1});
 		if (grads == NULL) {
 			tensor_free(values);
 			return NULL;
