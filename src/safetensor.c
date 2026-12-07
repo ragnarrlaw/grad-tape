@@ -1,5 +1,5 @@
-#include "internal.h"
 #include "./json/json.h"
+#include "internal.h"
 #include "lib.h"
 #include <stddef.h>
 #include <stdint.h>
@@ -24,7 +24,7 @@ enum tensor_status save_safetensors(const struct model *m, const char *path) {
 	char *json_str = NULL;
 	size_t json_str_len = 0;
 	struct json_writer jw;
-  size_t total_bytes_written = 0;
+	size_t total_bytes_written = 0;
 	s = json_writer_init(&jw, 1024);
 
 	if (s != TENSOR_OK) {
@@ -100,8 +100,6 @@ enum tensor_status save_safetensors(const struct model *m, const char *path) {
 		s = TENSOR_ERR_IO;
 		goto cleanup;
 	}
-  
-  total_bytes_written += HEADER_LENGTH_BYTES + header_length;
 
 	for (size_t i = 0; i < m->parameter_count; i++) {
 		unsigned char buffer[WRITE_BUFFER_SIZE] = {0};
@@ -131,7 +129,11 @@ enum tensor_status save_safetensors(const struct model *m, const char *path) {
 		} while (tensor_index_advance(m->parameters[i].parameter->value->ndims, m->parameters[i].parameter->value->dims, idx));
 		if (count > 0) {
 			n = fwrite(buffer, sizeof(unsigned char), count * element_size, fp);
-			CHECK_OR_GOTO(n == (count * element_size), cleanup, TENSOR_ERR_IO, "file write failed while trying to write %zu bytes of the safetensor parameters %zu for parameter: %s", count * element_size, i, m->parameters[i].name);
+			if (n != (count * element_size)) {
+				SET_ERROR(TENSOR_ERR_IO, "file write failed while trying to write %zu bytes of the safetensor parameters %zu for parameter: %s", count * element_size, i, m->parameters[i].name);
+				s = TENSOR_ERR_IO;
+				goto cleanup;
+			}
 			total_output_bytes += n;
 			count = 0;
 		}
@@ -140,7 +142,6 @@ enum tensor_status save_safetensors(const struct model *m, const char *path) {
 			s = TENSOR_ERR_LAYOUT;
 			goto cleanup;
 		}
-    total_bytes_written += total_output_bytes;
 	}
 
 cleanup:
@@ -153,9 +154,6 @@ cleanup:
 	if (s != TENSOR_OK) {
 		remove(path);
 	}
-  if (s == TENSOR_OK) {
-    printf("safetensor written to the file: %s, total output bytes: %zu", path, total_bytes_written);
-  }
 	return s;
 }
 
@@ -307,6 +305,7 @@ enum tensor_status load_safetensors(struct model *m, const char *path) {
 		// shape: compared after skipping the leading 1s on both sides,
 		// so [] matches [1, 1] and [128] matches [1, 128] (same bytes, same order)
 		size_t dims[MAX_DIMS] = {0};
+		size_t ndims = 0;
 		size_t total_number_of_elements = 0;
 		size_t element_size = tensor_data_type_size(value->dtype);
 		uint64_t offset_start = 0, offset_end = 0;
@@ -321,7 +320,7 @@ enum tensor_status load_safetensors(struct model *m, const char *path) {
 			s = TENSOR_ERR_FORMAT;
 			goto cleanup;
 		}
-		size_t ndims = shape->data.array.count;
+		ndims = shape->data.array.count;
 		if (ndims > MAX_DIMS) {
 			SET_ERROR(TENSOR_ERR_FORMAT, "shape field's number of dimensions exceed the permitted maximum dimension count %d of the parameter: %s, given number of dimensions: %zu", MAX_DIMS, entry->name, ndims);
 			s = TENSOR_ERR_FORMAT;
@@ -335,27 +334,71 @@ enum tensor_status load_safetensors(struct model *m, const char *path) {
 			}
 			dims[k] = (size_t)dim;
 		}
-		size_t file_first = 0;
-		while (file_first < ndims && dims[file_first] == 1) {
-			file_first++;
-		}
-		size_t param_first = 0;
-		while (param_first < value->ndims && value->dims[param_first] == 1) {
-			param_first++;
-		}
-		if ((ndims - file_first) != (value->ndims - param_first)) {
-			SET_ERROR(TENSOR_ERR_SHAPE, "number of dimensions in the shape doesn't match tensor dimensions for parameter: %s (leading 1s skipped), given number of dimensions: %zu, required: %zu", entry->name, ndims - file_first, value->ndims - param_first);
-			s = TENSOR_ERR_SHAPE;
-			goto cleanup;
-		}
-		for (size_t k = 0; k < ndims - file_first; k++) {
-			if (dims[file_first + k] != value->dims[param_first + k]) {
-				SET_ERROR(TENSOR_ERR_SHAPE, "dimension in the config shape doesn't match tensor dimensions at %zu for parameter: %s, given: %zu, required: %zu", file_first + k, entry->name, dims[file_first + k], value->dims[param_first + k]);
+
+		size_t final_ndims = 0;
+		size_t final_dims[MAX_DIMS] = {0};
+		if (ndims == 0) {
+			final_ndims = 2;
+			if (entry->parameter->value->n_elements != 1) {
+				SET_ERROR(TENSOR_ERR_SHAPE, "shape mismatch for parameter %s, the file holds a scalar, the parameter holds %zu elements", entry->name, entry->parameter->value->n_elements);
 				s = TENSOR_ERR_SHAPE;
 				goto cleanup;
 			}
+			final_dims[0] = 1;
+			final_dims[1] = 1;
+		} else if (ndims == 1) {
+			if (entry->parameter->value->ndims == 2 && entry->parameter->value->dims[0] == 1) {
+				if (entry->parameter->value->dims[1] != dims[0]) {
+					SET_ERROR(TENSOR_ERR_SHAPE, "shape mismatch for parameter with name %s, expected a vector with {1, %zu} dims, got a vector with {1, %zu} dimensions", entry->name, entry->parameter->value->dims[1], dims[0]);
+					s = TENSOR_ERR_SHAPE;
+					goto cleanup;
+				}
+				final_dims[0] = 1;
+				final_dims[1] = dims[0];
+				final_ndims = 2;
+			} else if (entry->parameter->value->ndims == 2 && entry->parameter->value->dims[1] == 1) {
+				if (entry->parameter->value->dims[0] != dims[0]) {
+					SET_ERROR(TENSOR_ERR_SHAPE, "shape mismatch for parameter with name %s, expected a vector with {%zu, 1} dims, got a vector with {%zu, 1} dimensions", entry->name, entry->parameter->value->dims[0], dims[0]);
+					s = TENSOR_ERR_SHAPE;
+					goto cleanup;
+				}
+				final_dims[0] = dims[0];
+				final_dims[1] = 1;
+				final_ndims = 2;
+			} else {
+				size_t dims_larger_than_one = 0;
+				for (size_t k = 0; k < entry->parameter->value->ndims; k++) {
+					if (entry->parameter->value->dims[k] != 1) {
+						dims_larger_than_one++;
+					}
+				}
+				if (entry->parameter->value->n_elements != dims[0] || dims_larger_than_one > 1) {
+					SET_ERROR(TENSOR_ERR_SHAPE, "shape mismatch for parameter %s, the file holds a vector of %zu elements, the parameter holds %zu elements in %zu dimensions", entry->name, dims[0], entry->parameter->value->n_elements, entry->parameter->value->ndims);
+					s = TENSOR_ERR_SHAPE;
+					goto cleanup;
+				}
+				final_ndims = entry->parameter->value->ndims;
+				memcpy(final_dims, entry->parameter->value->dims, sizeof(size_t) * final_ndims);
+			}
+		} else {
+			if (ndims != entry->parameter->value->ndims) {
+				SET_ERROR(TENSOR_ERR_SHAPE, "shape mismatch for parameter with name %s, config assumed a tensor with %zu dimensions, parameter has %zu dimensions", entry->name, ndims, entry->parameter->value->ndims);
+				s = TENSOR_ERR_SHAPE;
+				goto cleanup;
+			} else {
+				final_ndims = ndims;
+				for (size_t k = 0; k < entry->parameter->value->ndims; k++) {
+					if (entry->parameter->value->dims[k] != dims[k]) {
+						SET_ERROR(TENSOR_ERR_SHAPE, "shape mismatch for parameter with name %s, config assumed a tensor with %zu elements at dimension %zu, parameter has %zu elements at dimension %zu", entry->name, dims[k], k, entry->parameter->value->dims[k], k);
+						s = TENSOR_ERR_SHAPE;
+						goto cleanup;
+					}
+				}
+				memcpy(final_dims, dims, sizeof(size_t) * ndims);
+			}
 		}
-		s = tensor_calculate_total_elements(ndims, dims, &total_number_of_elements);
+
+		s = tensor_calculate_total_elements(final_ndims, final_dims, &total_number_of_elements);
 		if (s != TENSOR_OK) {
 			goto cleanup;
 		}
