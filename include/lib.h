@@ -67,7 +67,7 @@ enum tensor_status {
 	TENSOR_ERR_LAYOUT,			/* shapes are fine, but the memory layout isn't allowed: writing into an expanded view, out overlaps an input, a view reaching outside its storage */
 	TENSOR_ERR_OVERFLOW,		/* a size calculation doesn't fit in size_t */
 	TENSOR_ERR_ALLOC,			/* malloc / aligned_alloc returned NULL */
-	TENSOR_ERR_IO,				/* a file couldn't be opened or read, or has the wrong format (the MNIST loader) */
+	TENSOR_ERR_IO,				/* a file couldn't be opened or read */
 	TENSOR_ERR_NOT_IMPLEMENTED, /* a stub, so calling it fails loudly instead of doing nothing */
 	TENSOR_ERR_DTYPE,			/* data type errors */
 	TENSOR_ERR_FORMAT,			/* for any format related errors in IO */
@@ -281,7 +281,7 @@ enum tensor_status compute_broadcast_tensor_shape(const struct tensor *a, const 
 // counts how many positions in two tensors hold the same value
 enum tensor_status tensor_count_equal(const struct tensor *a, const struct tensor *b, size_t *count_out);
 
-void tensor_print(struct tensor *t, char *label);
+void tensor_print(const struct tensor *t, const char *label);
 
 // numpy save tensor formats - only v1.0.0 is supported
 enum tensor_status tensor_save_npy(const struct tensor *t, const char *path);

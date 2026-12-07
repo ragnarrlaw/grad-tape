@@ -2377,7 +2377,7 @@ static void print_value_i64(int64_t x) { printf("%10lld ", (long long)x); }
 		} while (index_advance(t->ndims, op_dims_, idx_));                                                                                                                                                                                                                                                                                                                                                                                                                                                         \
 	} while (false);
 
-void tensor_print(struct tensor *t, char *label) {
+void tensor_print(const struct tensor *t, const char *label) {
 	CHECK_OR_RETURN(t != NULL, TENSOR_ERR_ARGUMENT, "input tensor set to NULL");
 	CHECK_OR_RETURN(t->ndims >= 2, TENSOR_ERR_SHAPE, "input tensor must have at least 2 dimensions");
 	if (label == NULL) {
@@ -2408,7 +2408,7 @@ void tensor_print(struct tensor *t, char *label) {
 #define TENSOR_FORTRAN_ORDER "False"
 #define TENSOR_BYTE_ORDER '<'
 #define TENSOR_FLOAT_DTYPE_TAG 'f'
-#define TENSOR_INTEGER_DTYPE_TAG 'f'
+#define TENSOR_INTEGER_DTYPE_TAG 'i'
 #define TENSOR_F32_SIZE_TAG '4'
 #define TENSOR_F64_SIZE_TAG '8'
 #define TENSOR_I32_SIZE_TAG '4'
