@@ -92,6 +92,7 @@ struct node *model_add_parameter(struct model *m, const char *name, struct tenso
 
 enum tensor_status model_datatype(const struct model *m, enum tensor_data_type *dtype) {
 	CHECK_OR_RETURN_STATUS(m != NULL, TENSOR_ERR_ARGUMENT, "input model set to NULL");
+	CHECK_OR_RETURN_STATUS(dtype != NULL, TENSOR_ERR_ARGUMENT, "input data type set to NULL");
 	*dtype = m->dtype;
 	return TENSOR_OK;
 }
