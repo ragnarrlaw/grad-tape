@@ -482,6 +482,52 @@ struct tensor *tensor_init_from_i64_array(size_t ndims, const size_t *dims, size
 	return t;
 }
 
+struct tensor *tensor_init_range_i64(int64_t start, int64_t end, int64_t step) {
+	CHECK_OR_RETURN_NULL(step != 0, TENSOR_ERR_ARGUMENT, "input step cannot be equal to zero");
+	size_t n_elements = 0;
+	if (step > 0) {
+		CHECK_OR_RETURN_NULL(start < end, TENSOR_ERR_ARGUMENT, "for a positive step start must be less than end, given, start: %lld end: %lld, step: %lld", (long long)start, (long long)end, (long long)step);
+		uint64_t distance = (uint64_t)end - (uint64_t)start;
+		uint64_t step_size = (uint64_t)step;
+		n_elements = distance / step_size + (distance % step_size != 0 ? 1 : 0);
+	} else {
+		CHECK_OR_RETURN_NULL(end < start, TENSOR_ERR_ARGUMENT, "for a negative step start must be greater than end, given, start: %lld end: %lld, step: %lld", (long long)start, (long long)end, (long long)step);
+		uint64_t distance = (uint64_t)start - (uint64_t)end;
+		uint64_t step_size = ((uint64_t)0 - (uint64_t)step);
+		n_elements = distance / step_size + (distance % step_size != 0 ? 1 : 0);
+	}
+
+	size_t ndims = 2;
+	size_t dims[2] = {1, n_elements};
+
+	struct tensor *t = tensor_init(DATA_TYPE_INT64, ndims, dims);
+	if (t == NULL) {
+		return NULL;
+	}
+
+	int64_t *data_ptr = tensor_i64(t);
+	for (int64_t i = 0; i < (int64_t)n_elements; i++) {
+		data_ptr[i] = (int64_t)((uint64_t)start + (uint64_t)i * (uint64_t)step);
+	}
+
+	return t;
+}
+
+// returns a random permutation of integers from 0 to n - 1
+struct tensor *tensor_init_randperm_i64(struct rand_state *rs, size_t n) {
+	CHECK_OR_RETURN_NULL(rs != NULL, TENSOR_ERR_ARGUMENT, "requires a random number generator");
+	CHECK_OR_RETURN_NULL(n > 0, TENSOR_ERR_ARGUMENT, "input n must be greater than zero");
+	CHECK_OR_RETURN_NULL(n <= INT64_MAX, TENSOR_ERR_OVERFLOW, "input n must be less than %lld", (long long)INT64_MAX);
+
+	struct tensor *t = tensor_init_range_i64(0, n, 1);
+	if (t == NULL) {
+		return NULL;
+	}
+	int64_t *data_ptr = tensor_i64(t);
+	rng_shuffle_i64_array(rs, data_ptr, n);
+	return t;
+}
+
 enum tensor_status tensor_fill_in_place_f32(struct tensor *t, float value) {
 	CHECK_OR_RETURN_STATUS(t != NULL, TENSOR_ERR_ARGUMENT, "input tensor set to NULL");
 	CHECK_OR_RETURN_STATUS(t->dtype == DATA_TYPE_FLOAT32, TENSOR_ERR_DTYPE, "tensor dtype mismatch cannot perform the operation, required, %d dtype got, %d", DATA_TYPE_FLOAT32, (int)t->dtype);
@@ -837,6 +883,62 @@ enum tensor_status tensor_count_equal(const struct tensor *a, const struct tenso
 }
 
 #undef COUNT_EQUAL_LOOP
+
+// out[i, ...] = src[indices[i], ...]   along dimension "dim"
+enum tensor_status tensor_index_select(const struct tensor *src, size_t dim, const struct tensor *indices, struct tensor *out) {
+	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(src->ndims > dim, TENSOR_ERR_ARGUMENT, "dimension input must be less than the number of dimensions in the source tensor expected at most: %zu, got: %zu", src->ndims, dim);
+	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "output tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(src->st != out->st, TENSOR_ERR_ARGUMENT, "source tensor and the output tensor must not share the same underlying storage");
+	CHECK_OR_RETURN_STATUS(src->dtype == out->dtype, TENSOR_ERR_DTYPE, "source tensor and the output tensor must have the same datatype, source: %d, output: %d", (int)src->dtype, (int)out->dtype);
+	CHECK_OR_RETURN_STATUS(src->ndims == out->ndims, TENSOR_ERR_SHAPE, "source tensor and the output tensor have different number of dimensions, output: %zu source: %zu", src->ndims, out->ndims);
+	CHECK_OR_RETURN_STATUS(indices != NULL, TENSOR_ERR_ARGUMENT, "tensor with the indices set to NULL");
+	CHECK_OR_RETURN_STATUS(indices->dtype == DATA_TYPE_INT64, TENSOR_ERR_DTYPE, "tensor with the indices must be of int64 type, got: %d", (int)indices->dtype);
+	CHECK_OR_RETURN_STATUS(indices->ndims == 2, TENSOR_ERR_ARGUMENT, "tensor with the indices should be a 2d tensor");
+	for (size_t i = 0; i < out->ndims; i++) {
+		CHECK_OR_RETURN_STATUS(out->strides[i] != 0, TENSOR_ERR_LAYOUT, "output tensor is an expanded view, cannot write to a view");
+	}
+	size_t elements = 0;
+	size_t indices_stride = 1;
+	if (indices->dims[0] == 1) {
+		CHECK_OR_RETURN_STATUS(out->dims[dim] == indices->dims[1], TENSOR_ERR_SHAPE, "the number of elements in the output's %zu dimension must match the length of the indices: %zu, output has: %zu elements", dim, indices->dims[1], out->dims[dim]);
+		elements = indices->dims[1];
+		indices_stride = indices->strides[1];
+	} else if (indices->dims[1] == 1) {
+		CHECK_OR_RETURN_STATUS(out->dims[dim] == indices->dims[0], TENSOR_ERR_SHAPE, "the number of elements in the output's %zu dimension must match the length of the indices: %zu, output has: %zu elements", dim, indices->dims[0], out->dims[dim]);
+		elements = indices->dims[0];
+		indices_stride = indices->strides[0];
+	} else {
+		SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_SHAPE, "indices tensor must be either a [N, 1] or [1, N] tensor where the N is the number of indices need selecting, got: [%zu, %zu]", indices->dims[0], indices->dims[1]);
+	}
+	size_t indices_idx[MAX_DIMS] = {0};
+	int64_t *indices_data_ptr = tensor_i64(indices);
+	do {
+		size_t offset = index_to_offset(indices->ndims, indices->strides, indices_idx);
+		CHECK_OR_RETURN_STATUS(indices_data_ptr[offset] >= 0 && (size_t)indices_data_ptr[offset] < src->dims[dim], TENSOR_ERR_ARGUMENT, "each index in the indices tensor must be less than the number of elements %zu in dimension %zu of the source tensor and greater than or equal to zero, index at %zu, is %lld", src->dims[dim], dim, offset, (long long)indices_data_ptr[offset]);
+	} while (index_advance(indices->ndims, indices->dims, indices_idx));
+	for (size_t i = 0; i < src->ndims; i++) {
+		if (i == dim) {
+			CHECK_OR_RETURN_STATUS(out->dims[dim] == elements, TENSOR_ERR_SHAPE, "output tensor must have the same amount of elements as the number of indices on the %zu dimension, out has: %zu and number of indices is: %zu", dim, out->dims[dim], elements);
+		} else {
+			CHECK_OR_RETURN_STATUS(out->dims[i] == src->dims[i], TENSOR_ERR_SHAPE, "output tensor must have the same amount of elements as the source tensor on the %zu dimension, out has: %zu and source has: %zu", i, out->dims[i], src->dims[i]);
+		}
+	}
+
+	size_t elem_size = tensor_data_type_size(src->dtype);
+	size_t out_idx[MAX_DIMS] = {0};
+	size_t src_idx[MAX_DIMS] = {0};
+
+	do {
+		memcpy(src_idx, out_idx, sizeof(size_t) * src->ndims);
+		size_t idx_offset = indices_stride * out_idx[dim];
+		src_idx[dim] = (size_t)indices_data_ptr[idx_offset];
+		size_t src_offset = index_to_offset(src->ndims, src->strides, src_idx);
+		size_t out_offset = index_to_offset(out->ndims, out->strides, out_idx);
+		memcpy(((unsigned char *)out->data_ptr + (out_offset * elem_size)), ((unsigned char *)src->data_ptr + (src_offset * elem_size)), elem_size);
+	} while (index_advance(out->ndims, out->dims, out_idx));
+	return TENSOR_OK;
+}
 
 /* ------------------------------------------------------------------------------------------------------------------------ */
 
