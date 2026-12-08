@@ -92,6 +92,35 @@ uint32_t rng_uniform_int(struct rand_state *r, uint32_t n) {
 	}
 }
 
+/* uniform integer in [0, n) unbiased using rejection sampling. assumes 1 <= n <= 2^64. */
+uint64_t rng_uniform_u64(struct rand_state *r, uint64_t n) {
+	if (n == 0) {
+		return 0;
+	}
+	uint64_t threshold = (0 - n) % n;
+	uint64_t x;
+	while (1) {
+		x = rng_next_u64(r);
+		if ((uint64_t)x >= threshold)
+			return x % n;
+	}
+}
+
+/* uniform integer in [0, n) unbiased using rejection sampling. assumes 1 <= n <= 2^32. */
+uint32_t rng_uniform_u32(struct rand_state *r, uint32_t n) {
+	if (n == 0) {
+		return 0;
+	}
+	const uint64_t limit = 4294967296ULL; // 2^32
+	uint64_t bound = (limit / n) * n;	  // largest multiple of n < 2^32
+	uint32_t x;
+	while (1) {
+		x = rng_next_u32(r);
+		if ((uint64_t)x < bound)
+			return x % n;
+	}
+}
+
 /* Box-Muller normal sampler (mean, std) returning float32 -> to get curves from flat lines. */
 void rng_normal_f32(struct rand_state *r, float mean, float stddev, float *out_1, float *out_2) {
 	// generate two uniform floats in (0,1], avoid zero.
@@ -135,26 +164,29 @@ void rng_linear_block_fill_normal_f32(struct rand_state *r, float *dst, size_t n
 	}
 }
 
+#define RNG_SHUFFLE_BODY(TYPE)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		if (n <= 1) {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              \
+			return;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                \
+		}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          \
+		for (size_t i_ = n - 1; i_ > 0; --i_) {                                                                                                                                                                                                                                                                                                                                                                                                                                                                    \
+			size_t j_ = (size_t)rng_uniform_u64(r, (uint64_t)i_ + 1);                                                                                                                                                                                                                                                                                                                                                                                                                                              \
+			TYPE t_ = arr[i_];                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+			arr[i_] = arr[j_];                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
+			arr[j_] = t_;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          \
+		}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          \
+	} while (0)
+
 /* shuffle in position -> fisher-yates shuffle for float array (in-place) */
-void rng_shuffle_float_array(struct rand_state *r, float *arr, size_t n) {
-	if (n <= 1)
-		return;
-	for (size_t i = n - 1; i > 0; --i) {
-		uint32_t j = rng_uniform_int(r, (uint32_t)(i + 1)); // [0, i]
-		float t = arr[i];
-		arr[i] = arr[j];
-		arr[j] = t;
-	}
-}
+void rng_shuffle_float_array(struct rand_state *r, float *arr, size_t n) { RNG_SHUFFLE_BODY(float); }
+
+/* shuffle in position -> fisher-yates shuffle for double array (in-place) */
+void rng_shuffle_double_array(struct rand_state *r, double *arr, size_t n) { RNG_SHUFFLE_BODY(double); }
 
 /* shuffle in position -> fisher-yates shuffle for integer64 array (in-place) */
-void rng_shuffle_i64_array(struct rand_state *r, int64_t *arr, size_t n) {
-	if (n <= 1)
-		return;
-	for (size_t i = n - 1; i > 0; --i) {
-		uint32_t j = rng_uniform_int(r, (uint32_t)(i + 1)); // [0, i]
-		int64_t t = arr[i];
-		arr[i] = arr[j];
-		arr[j] = t;
-	}
-}
+void rng_shuffle_i32_array(struct rand_state *r, int32_t *arr, size_t n) { RNG_SHUFFLE_BODY(int32_t); }
+
+/* shuffle in position -> fisher-yates shuffle for integer64 array (in-place) */
+void rng_shuffle_i64_array(struct rand_state *r, int64_t *arr, size_t n) { RNG_SHUFFLE_BODY(int64_t); }
+
+#undef RNG_SHUFFLE_BODY
