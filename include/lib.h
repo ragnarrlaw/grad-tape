@@ -34,6 +34,8 @@ void rng_linear_block_fill_uniform_f32(struct rand_state *r, float *dst, size_t 
 void rng_linear_block_fill_normal_f32(struct rand_state *r, float *dst, size_t n, float mean, float stddev);
 void rng_shuffle_float_array(struct rand_state *r, float *arr, size_t n);
 void rng_shuffle_i64_array(struct rand_state *r, int64_t *arr, size_t n);
+void rng_shuffle_double_array(struct rand_state *r, double *arr, size_t n);
+void rng_shuffle_i32_array(struct rand_state *r, int32_t *arr, size_t n);
 
 enum tensor_unary_op_type {
 	TENSOR_UNARY_OP_SQUARE,
@@ -202,6 +204,8 @@ struct tensor *tensor_init_rand_kaiming_uniform_f32(struct rand_state *rs, size_
 struct tensor *tensor_init_rand_kaiming_normal_f32(struct rand_state *rs, size_t ndims, const size_t *dims);
 struct tensor *tensor_init_rand_glorot_uniform_f32(struct rand_state *rs, size_t ndims, const size_t *dims);
 struct tensor *tensor_init_rand_glorot_normal_f32(struct rand_state *rs, size_t ndims, const size_t *dims);
+struct tensor *tensor_init_range_i64(int64_t start, int64_t end, int64_t step);
+struct tensor *tensor_init_randperm_i64(struct rand_state *rs, size_t n);
 struct tensor *tensor_clone(const struct tensor *src);
 struct tensor *tensor_copy(const struct tensor *src);
 struct tensor *tensor_wrap(enum tensor_data_type dtype, void *block, size_t size_in_bytes, size_t ndims, const size_t *dims, const size_t *strides);
@@ -277,6 +281,9 @@ struct tensor *tensor_slice(const struct tensor *src, size_t n_ranges, const str
 struct tensor *tensor_slice_dim(const struct tensor *src, const size_t dim_to_slice, const size_t start, const size_t end, const size_t step);
 struct tensor *tensor_expand(const struct tensor *src, size_t ndims, const size_t *dims);
 enum tensor_status compute_broadcast_tensor_shape(const struct tensor *a, const struct tensor *b, size_t *out_ndims, size_t *out_dims);
+
+// out[i, ...] = src[indices[i], ...]   along dimension `dim`
+enum tensor_status tensor_index_select(const struct tensor *src, size_t dim, const struct tensor *indices, struct tensor *out); /* indices -> int64 */
 
 // counts how many positions in two tensors hold the same value
 enum tensor_status tensor_count_equal(const struct tensor *a, const struct tensor *b, size_t *count_out);
