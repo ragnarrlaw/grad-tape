@@ -52,6 +52,8 @@ int64_t *tensor_i64(const struct tensor *t);
 size_t tensor_data_type_size(enum tensor_data_type type);
 /* find whether a tensor has a float data type */
 bool tensor_data_type_is_floating(enum tensor_data_type type);
+/* find whether a tensor has a integer data type */
+bool tensor_data_type_is_integer(enum tensor_data_type type);
 
 void tensor_error_report(enum tensor_status, const char *file, size_t line, const char *func, const char *fmt, ...) __attribute__((format(printf, 5, 6)));
 
@@ -122,7 +124,6 @@ struct model {
 	size_t parameter_count;
 	size_t parameter_capacity;
 };
-
 
 enum tensor_status load_safetensors(struct model *m, const char *path);
 enum tensor_status save_safetensors(const struct model *m, const char *path);

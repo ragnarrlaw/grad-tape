@@ -33,6 +33,17 @@ bool tensor_data_type_is_floating(enum tensor_data_type type) {
 	return false;
 }
 
+bool tensor_data_type_is_integer(enum tensor_data_type type) {
+	switch (type) {
+	case DATA_TYPE_FLOAT32:
+		return false;
+	case DATA_TYPE_INT64:
+		return true;
+	}
+	INTERNAL_ASSERT(false, "unknown data type %d", (int)type);
+	return false;
+}
+
 bool tensor_index_advance(const size_t ndims, const size_t *dims, size_t *idx) {
 	for (size_t j = ndims; j-- > 0;) {
 		idx[j]++;
