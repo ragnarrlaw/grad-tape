@@ -16,6 +16,7 @@ SOURCES := src/error.c \
            src/json/json_writer.c \
            src/json/json_parser.c \
            src/grad_checker.c \
+           src/loader/idx.c \
            src/safetensor.c
 
 # never edit these two lines
@@ -63,6 +64,12 @@ run-housing-neuron-gc: housing-neuron-gc
 
 housing-mlp: $(SOURCES) examples/2-housing-with-activation/mlp.c
 	$(CC) $(CFLAGS) $(SAN) $(SOURCES) examples/2-housing/mlp.c -o build/housing-mlp -lm
+
+mnist-load: $(SOURCES) examples/3-mnist/mnist_load.c
+	$(CC) $(CFLAGS) $(SAN) $(SOURCES) examples/3-mnist/mnist_load.c -o build/mnist-load -lm
+
+run-mnist-load: mnist-load
+	./build/mnist-load
 
 run-housing-mlp: housing-mlp
 	./build/housing-mlp
