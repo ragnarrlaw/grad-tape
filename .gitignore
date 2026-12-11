@@ -4,4 +4,5 @@ build/
 .clangd
 .idea
 .code
+examples/3-mnist/data/mnist/
 
