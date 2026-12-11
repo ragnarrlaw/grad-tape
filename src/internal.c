@@ -1,5 +1,6 @@
 #include "internal.h"
 #include "lib.h"
+#include <stdint.h>
 
 float *tensor_f32(const struct tensor *t) {
 	INTERNAL_ASSERT(t->dtype == DATA_TYPE_FLOAT32, "tensors must have the type float, got %d", (int)t->dtype);
@@ -11,12 +12,19 @@ int64_t *tensor_i64(const struct tensor *t) {
 	return (int64_t *)t->data_ptr;
 }
 
+uint8_t *tensor_u8(const struct tensor *t) {
+	INTERNAL_ASSERT(t->dtype == DATA_TYPE_UINT8, "tensors must have the type uint8_t, got %d", (int)t->dtype);
+	return (uint8_t *)t->data_ptr;
+}
+
 size_t tensor_data_type_size(enum tensor_data_type type) {
 	switch (type) {
 	case DATA_TYPE_FLOAT32:
 		return sizeof(float);
 	case DATA_TYPE_INT64:
 		return sizeof(int64_t);
+	case DATA_TYPE_UINT8:
+		return sizeof(uint8_t);
 	}
 	INTERNAL_ASSERT(false, "unknown data type %d", (int)type);
 	return 0;
@@ -28,16 +36,33 @@ bool tensor_data_type_is_floating(enum tensor_data_type type) {
 		return true;
 	case DATA_TYPE_INT64:
 		return false;
+	case DATA_TYPE_UINT8:
+		return false;
 	}
 	INTERNAL_ASSERT(false, "unknown data type %d", (int)type);
 	return false;
 }
 
-bool tensor_data_type_is_integer(enum tensor_data_type type) {
+bool tensor_data_type_is_signed_integer(enum tensor_data_type type) {
 	switch (type) {
 	case DATA_TYPE_FLOAT32:
 		return false;
 	case DATA_TYPE_INT64:
+		return true;
+	case DATA_TYPE_UINT8:
+		return false;
+	}
+	INTERNAL_ASSERT(false, "unknown data type %d", (int)type);
+	return false;
+}
+
+bool tensor_data_type_is_unsigned_integer(enum tensor_data_type type) {
+	switch (type) {
+	case DATA_TYPE_FLOAT32:
+		return false;
+	case DATA_TYPE_INT64:
+		return false;
+	case DATA_TYPE_UINT8:
 		return true;
 	}
 	INTERNAL_ASSERT(false, "unknown data type %d", (int)type);

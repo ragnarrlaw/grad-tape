@@ -48,6 +48,9 @@ enum tensor_status save_safetensors(const struct model *m, const char *path) {
 		case DATA_TYPE_INT64: {
 			json_writer_string(&jw, "I64");
 		}; break;
+		case DATA_TYPE_UINT8: {
+			json_writer_string(&jw, "U8");
+		}; break;
 		default: {
 			SET_ERROR(TENSOR_ERR_DTYPE, "unknown data type given: %d", (int)dtype);
 			s = TENSOR_ERR_DTYPE;
@@ -292,6 +295,12 @@ enum tensor_status load_safetensors(struct model *m, const char *path) {
 			}
 		} else if (strcmp(dtype->data.string_value, "I64") == 0) {
 			if (value->dtype != DATA_TYPE_INT64) {
+				SET_ERROR(TENSOR_ERR_DTYPE, "safetensor file and the model contain different datatype for the parameter: %s, model dtype: %d, safetensor dtype: %s", entry->name, (int)value->dtype, dtype->data.string_value);
+				s = TENSOR_ERR_DTYPE;
+				goto cleanup;
+			}
+		} else if (strcmp(dtype->data.string_value, "U8") == 0) {
+			if (value->dtype != DATA_TYPE_UINT8) {
 				SET_ERROR(TENSOR_ERR_DTYPE, "safetensor file and the model contain different datatype for the parameter: %s, model dtype: %d, safetensor dtype: %s", entry->name, (int)value->dtype, dtype->data.string_value);
 				s = TENSOR_ERR_DTYPE;
 				goto cleanup;

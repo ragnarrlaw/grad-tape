@@ -102,6 +102,7 @@ static inline float sigmoid_f32(float x);
 		DISPATCH_BINARY_OP(LOOP, int64_t);                                                                                                                                                                                                                                                                                                                                                                                                                                                                         \
 		break;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
 	default:                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+		INTERNAL_ASSERT(false, "unsupported data type %d reached a dispatch", (int)(DTYPE));                                                                                                                                                                                                                                                                                                                                                                                                                       \
 		break;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
 	}
 
@@ -150,6 +151,7 @@ static inline float sigmoid_f32(float x);
 		DISPATCH_UNARY_OP(LOOP, float);                                                                                                                                                                                                                                                                                                                                                                                                                                                                            \
 		break;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
 	default:                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+		INTERNAL_ASSERT(false, "unsupported data type %d reached a dispatch", (int)(DTYPE));                                                                                                                                                                                                                                                                                                                                                                                                                       \
 		break;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
 	}
 
@@ -162,6 +164,7 @@ static inline float sigmoid_f32(float x);
 		BODY(int64_t);                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             \
 		break;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     \
 	default:                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       \
+		INTERNAL_ASSERT(false, "unsupported data type %d reached a dispatch", (int)(DTYPE));                                                                                                                                                                                                                                                                                                                                                                                                                       \
 		break; /* rejected by the dtype check */                                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
 	}
 
@@ -199,9 +202,10 @@ static void fill_with_bytes(struct tensor *t, const void *value_bytes, size_t el
 static void print_value_f32(float x);
 static void print_value_f64(double x);
 static void print_value_i64(int64_t x);
+static void print_value_u8(uint8_t x);
 
 struct tensor *tensor_init(enum tensor_data_type dtype, const size_t ndims, const size_t *dims) {
-	CHECK_OR_RETURN_NULL(dtype == DATA_TYPE_FLOAT32 || dtype == DATA_TYPE_INT64, TENSOR_ERR_DTYPE, "unkown data type provided %d", (int)dtype);
+	CHECK_OR_RETURN_NULL(dtype == DATA_TYPE_FLOAT32 || dtype == DATA_TYPE_INT64 || dtype == DATA_TYPE_UINT8, TENSOR_ERR_DTYPE, "unkown data type provided %d", (int)dtype);
 	CHECK_OR_RETURN_NULL(ndims > 1, TENSOR_ERR_ARGUMENT, "number of dimension should be greater than one, got %zu", ndims);
 	CHECK_OR_RETURN_NULL(dims != NULL, TENSOR_ERR_ARGUMENT, "dimensions array set to NULL");
 
@@ -309,6 +313,17 @@ struct tensor *tensor_init_fill_i64(const size_t ndims, const size_t *dims, int6
 	return t;
 }
 
+struct tensor *tensor_init_fill_u8(const size_t ndims, const size_t *dims, uint8_t value) {
+	struct tensor *t = tensor_init(DATA_TYPE_UINT8, ndims, dims);
+	if (t == NULL) {
+		return NULL;
+	}
+	uint8_t *data_ptr = tensor_u8(t);
+	for (size_t i = 0; i < t->n_elements; i++)
+		data_ptr[i] = value;
+	return t;
+}
+
 enum tensor_status tensor_fill_zero_in_place(struct tensor *t) {
 	CHECK_OR_RETURN_STATUS(t != NULL, TENSOR_ERR_ARGUMENT, "tensor is set to NULL");
 	for (size_t j = t->ndims; j-- > 0;) {
@@ -339,6 +354,8 @@ struct tensor *tensor_init_zero(enum tensor_data_type dtype, const size_t ndims,
 		return tensor_init_fill_f32(ndims, dims, 0.0f);
 	case DATA_TYPE_INT64:
 		return tensor_init_fill_i64(ndims, dims, 0);
+	case DATA_TYPE_UINT8:
+		return tensor_init_fill_u8(ndims, dims, 0);
 	}
 	return NULL;
 }
@@ -350,12 +367,14 @@ struct tensor *tensor_init_one(enum tensor_data_type dtype, const size_t ndims, 
 		return tensor_init_fill_f32(ndims, dims, 1.0f);
 	case DATA_TYPE_INT64:
 		return tensor_init_fill_i64(ndims, dims, 1);
+	case DATA_TYPE_UINT8:
+		return tensor_init_fill_u8(ndims, dims, 1);
 	}
 	return NULL;
 }
 
 struct tensor *tensor_init_eye(enum tensor_data_type dtype, const size_t ndims, const size_t *dims) {
-	CHECK_OR_RETURN_NULL(dtype == DATA_TYPE_FLOAT32 || dtype == DATA_TYPE_INT64, TENSOR_ERR_DTYPE, "unkown data type provided %d", (int)dtype);
+	CHECK_OR_RETURN_NULL(dtype == DATA_TYPE_FLOAT32 || dtype == DATA_TYPE_INT64 || dtype == DATA_TYPE_UINT8, TENSOR_ERR_DTYPE, "unkown data type provided %d", (int)dtype);
 	CHECK_OR_RETURN_NULL(dims != NULL, TENSOR_ERR_ARGUMENT, "dimension array set to NULL");
 	CHECK_OR_RETURN_NULL(ndims == 2, TENSOR_ERR_ARGUMENT, "only 2 dimensional tensors are permitted for allocation using eye, given %zu", ndims);
 	CHECK_OR_RETURN_NULL(dims[ndims - 1] == dims[ndims - 2], TENSOR_ERR_SHAPE, "last two dimensions of the tensors must be equal for eye, got %zu as last dimension and %zu as second to last dimension", dims[ndims - 1], dims[ndims - 2]);
@@ -482,6 +501,29 @@ struct tensor *tensor_init_from_i64_array(size_t ndims, const size_t *dims, size
 	return t;
 }
 
+struct tensor *tensor_init_from_u8_array(size_t ndims, const size_t *dims, size_t arr_len, const uint8_t *arr) {
+	CHECK_OR_RETURN_NULL(ndims >= 2, TENSOR_ERR_ARGUMENT, "number of dimensions must be greater than or equal to 2, got %zu", ndims);
+	CHECK_OR_RETURN_NULL(dims != NULL, TENSOR_ERR_ARGUMENT, "dimensions array set to NULL");
+	CHECK_OR_RETURN_NULL(arr_len > 0, TENSOR_ERR_ARGUMENT, "number of elements in the array must be greater than zero, got %zu", arr_len);
+	CHECK_OR_RETURN_NULL(arr != NULL, TENSOR_ERR_ARGUMENT, "array with the tensor values is set to NULL");
+
+	size_t n_elements = 0;
+	enum tensor_status s = calculate_total_elements(ndims, dims, &n_elements);
+	if (s != TENSOR_OK) {
+		return NULL;
+	}
+	CHECK_OR_RETURN_NULL(n_elements == arr_len, TENSOR_ERR_ARGUMENT, "number of elements in the resulting tensor for the given dimensions doesn't match the number of elements on the array, array: %zu, dimension elements: %zu", arr_len, n_elements);
+
+	struct tensor *t = tensor_init(DATA_TYPE_UINT8, ndims, dims);
+	if (t == NULL) {
+		return NULL;
+	}
+
+	memcpy(t->data_ptr, arr, sizeof(uint8_t) * arr_len);
+
+	return t;
+}
+
 struct tensor *tensor_init_range_i64(int64_t start, int64_t end, int64_t step) {
 	CHECK_OR_RETURN_NULL(step != 0, TENSOR_ERR_ARGUMENT, "input step cannot be equal to zero");
 	size_t n_elements = 0;
@@ -582,6 +624,33 @@ enum tensor_status tensor_fill_in_place_i64(struct tensor *t, int64_t value) {
 	return TENSOR_OK;
 }
 
+enum tensor_status tensor_fill_in_place_u8(struct tensor *t, uint8_t value) {
+	CHECK_OR_RETURN_STATUS(t != NULL, TENSOR_ERR_ARGUMENT, "input tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(t->dtype == DATA_TYPE_UINT8, TENSOR_ERR_DTYPE, "tensor dtype mismatch cannot perform the operation, required, %d dtype got, %d", (int)DATA_TYPE_UINT8, (int)t->dtype);
+	for (size_t j = t->ndims; j-- > 0;) {
+		CHECK_OR_RETURN_STATUS(t->strides[j] != 0, TENSOR_ERR_LAYOUT, "input tensor is an expanded view, cannot write to an expanded tensor");
+	}
+	size_t idx[MAX_DIMS] = {0};
+	uint8_t *data_ptr = tensor_u8(t);
+	for (size_t i = 0; i < t->n_elements; i++) {
+		size_t tmp = 0;
+		for (size_t j = t->ndims; j-- > 0;) {
+			tmp += t->strides[j] * idx[j];
+		}
+		data_ptr[tmp] = value;
+		idx[t->ndims - 1]++;
+		for (size_t j = t->ndims; j-- > 1;) {
+			if (t->dims[j] == idx[j]) {
+				idx[j] = 0;
+				idx[j - 1]++;
+			} else {
+				break;
+			}
+		}
+	}
+	return TENSOR_OK;
+}
+
 struct tensor *tensor_clone(const struct tensor *src) {
 	CHECK_OR_RETURN_NULL(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor required");
 	struct tensor *t = tensor_init(src->dtype, src->ndims, src->dims);
@@ -618,6 +687,29 @@ struct tensor *tensor_clone(const struct tensor *src) {
 	case DATA_TYPE_INT64: {
 		int64_t *t_data_ptr = tensor_i64(t);
 		int64_t *src_data_ptr = tensor_i64(src);
+		for (size_t i = 0; i < src->n_elements; i++) {
+			t_data_ptr[i] = src_data_ptr[src_idx];
+
+			counter[src->ndims - 1]++;
+			for (size_t j = src->ndims - 1; j > 0; j--) {
+				if (counter[j] == src->dims[j]) {
+					counter[j] = 0;
+					counter[j - 1]++;
+				} else {
+					break;
+				}
+			}
+
+			size_t src_offset = 0;
+			for (size_t j = src->ndims; j > 0; j--) {
+				src_offset += src->strides[j - 1] * counter[j - 1];
+			}
+			src_idx = src_offset;
+		}
+	}; break;
+	case DATA_TYPE_UINT8: {
+		uint8_t *t_data_ptr = tensor_u8(t);
+		uint8_t *src_data_ptr = tensor_u8(src);
 		for (size_t i = 0; i < src->n_elements; i++) {
 			t_data_ptr[i] = src_data_ptr[src_idx];
 
@@ -716,12 +808,36 @@ enum tensor_status tensor_copy_to(const struct tensor *src, struct tensor *dst) 
 			}
 		}
 	}; break;
+	case DATA_TYPE_UINT8: {
+		uint8_t *src_data_ptr = tensor_u8(src);
+		uint8_t *dst_data_ptr = tensor_u8(dst);
+		for (size_t i = 0; i < src->n_elements; i++) {
+			dst_data_ptr[dst_offset] = src_data_ptr[src_offset];
+
+			counter[src->ndims - 1]++;
+			for (size_t j = src->ndims - 1; j > 0; j--) {
+				if (counter[j] == src->dims[j]) {
+					counter[j] = 0;
+					counter[j - 1]++;
+				} else {
+					break;
+				}
+			}
+
+			src_offset = 0;
+			dst_offset = 0;
+			for (size_t j = src->ndims; j > 0; j--) {
+				src_offset += src->strides[j - 1] * counter[j - 1];
+				dst_offset += dst->strides[j - 1] * counter[j - 1];
+			}
+		}
+	}; break;
 	}
 	return TENSOR_OK;
 }
 
 struct tensor *tensor_wrap(enum tensor_data_type dtype, void *block, size_t size_in_bytes, size_t ndims, const size_t *dims, const size_t *strides) {
-	CHECK_OR_RETURN_NULL(dtype == DATA_TYPE_FLOAT32 || dtype == DATA_TYPE_INT64, TENSOR_ERR_ARGUMENT, "unkown data type provided %d", (int)dtype);
+	CHECK_OR_RETURN_NULL(dtype == DATA_TYPE_FLOAT32 || dtype == DATA_TYPE_INT64 || dtype == DATA_TYPE_UINT8, TENSOR_ERR_ARGUMENT, "unkown data type provided %d", (int)dtype);
 	size_t total_elements = 0;
 	if (calculate_total_elements(ndims, dims, &total_elements) != TENSOR_OK) {
 		return NULL;
@@ -958,6 +1074,7 @@ enum tensor_status tensor_binary_op(const struct tensor *a, const struct tensor 
 	CHECK_OR_RETURN_STATUS(a != NULL, TENSOR_ERR_ARGUMENT, "input tensor 'a' cannot be NULL");
 	CHECK_OR_RETURN_STATUS(b != NULL, TENSOR_ERR_ARGUMENT, "input tensor 'b' cannot be NULL");
 	CHECK_OR_RETURN_STATUS(out != NULL, TENSOR_ERR_ARGUMENT, "output tensor 'out' cannot be NULL");
+	CHECK_OR_RETURN_STATUS(a->dtype == DATA_TYPE_FLOAT32 || a->dtype == DATA_TYPE_INT64, TENSOR_ERR_DTYPE, "binary ops support float32 and int64, got %d", (int)a->dtype);
 	CHECK_OR_RETURN_STATUS(a->dtype == b->dtype && a->dtype == out->dtype, TENSOR_ERR_DTYPE, "at least two of the three tensors have different types, 'a' %d, 'b' %d, 'out' %d", (int)a->dtype, (int)b->dtype, (int)out->dtype);
 	CHECK_OR_RETURN_STATUS(op != TENSOR_BINARY_OP_DIV || tensor_data_type_is_floating(a->dtype), TENSOR_ERR_DTYPE, "division  operation is not permitted on non-floating point values");
 
@@ -1462,6 +1579,9 @@ enum tensor_status tensor_matmul(const struct tensor *a, const struct tensor *b,
 	case DATA_TYPE_INT64: {
 		SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_NOT_IMPLEMENTED, "matmul operation not yet implemented for int64_t data type");
 	};
+	case DATA_TYPE_UINT8: {
+		SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_NOT_IMPLEMENTED, "matmul operation not yet implemented for uint8_t data type");
+	};
 	}
 	return TENSOR_OK;
 }
@@ -1478,6 +1598,9 @@ enum tensor_status tensor_matmul_add_to(const struct tensor *a, const struct ten
 	};
 	case DATA_TYPE_INT64: {
 		SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_NOT_IMPLEMENTED, "matmul_add_to operation not yet implemented for int64_t data type");
+	};
+	case DATA_TYPE_UINT8: {
+		SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_NOT_IMPLEMENTED, "matmul_add_to operation not yet implemented for uint8_t data type");
 	};
 	}
 	return TENSOR_OK;
@@ -1744,6 +1867,20 @@ enum tensor_status tensor_item_i64(const struct tensor *src, int64_t *value) {
 		CHECK_OR_RETURN_STATUS(src->dims[i] == 1, TENSOR_ERR_SHAPE, "source tensor packs more than a single element, has more than 1 dimension at %zu dim with value as %zu", i, src->dims[i]);
 	}
 	int64_t *src_data_ptr = tensor_i64(src);
+	*value = *src_data_ptr;
+	return TENSOR_OK;
+}
+
+// return the value of a [1, 1, 1] - single element tensor of any dimension
+enum tensor_status tensor_item_u8(const struct tensor *src, uint8_t *value) {
+	CHECK_OR_RETURN_STATUS(src != NULL, TENSOR_ERR_ARGUMENT, "source tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(src->dtype == DATA_TYPE_UINT8, TENSOR_ERR_DTYPE, "source tensor data type must be uint8_t(8bits)");
+	CHECK_OR_RETURN_STATUS(value != NULL, TENSOR_ERR_ARGUMENT, "value to write to is set to NULL");
+
+	for (size_t i = src->ndims; i-- > 0;) {
+		CHECK_OR_RETURN_STATUS(src->dims[i] == 1, TENSOR_ERR_SHAPE, "source tensor packs more than a single element, has more than 1 dimension at %zu dim with value as %zu", i, src->dims[i]);
+	}
+	uint8_t *src_data_ptr = tensor_u8(src);
 	*value = *src_data_ptr;
 	return TENSOR_OK;
 }
@@ -2438,11 +2575,40 @@ enum tensor_status tensor_set_flat_i64(struct tensor *t, size_t flat_index, int6
 	return TENSOR_OK;
 }
 
+enum tensor_status tensor_get_flat_u8(const struct tensor *t, size_t flat_index, uint8_t *value_out) {
+	CHECK_OR_RETURN_STATUS(t != NULL, TENSOR_ERR_ARGUMENT, "input tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(value_out != NULL, TENSOR_ERR_ARGUMENT, "output value set to NULL");
+	CHECK_OR_RETURN_STATUS(t->dtype == DATA_TYPE_UINT8, TENSOR_ERR_DTYPE, "input tensor is of a different data type, required %d got: %d", (int)DATA_TYPE_UINT8, (int)t->dtype);
+	CHECK_OR_RETURN_STATUS(t->n_elements > flat_index, TENSOR_ERR_ARGUMENT, "input flat index is out of bounds, tensor has elements: %zu, index: %zu", t->n_elements, flat_index);
+	size_t idx[MAX_DIMS] = {0};
+	unroll_flat_index(flat_index, t->ndims, t->dims, idx);
+	size_t offset = index_to_offset(t->ndims, t->strides, idx);
+	uint8_t *data_ptr = tensor_u8(t);
+	*value_out = data_ptr[offset];
+	return TENSOR_OK;
+}
+
+enum tensor_status tensor_set_flat_u8(struct tensor *t, size_t flat_index, uint8_t value) {
+	CHECK_OR_RETURN_STATUS(t != NULL, TENSOR_ERR_ARGUMENT, "input tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(t->n_elements > flat_index, TENSOR_ERR_ARGUMENT, "input flat index is out of bounds, tensor has elements: %zu, index: %zu", t->n_elements, flat_index);
+	CHECK_OR_RETURN_STATUS(t->dtype == DATA_TYPE_UINT8, TENSOR_ERR_DTYPE, "input tensor is of a different data type, required %d got: %d", (int)DATA_TYPE_UINT8, (int)t->dtype);
+	for (size_t i = 0; i < t->ndims; i++) {
+		CHECK_OR_RETURN_STATUS(t->strides[i] != 0, TENSOR_ERR_LAYOUT, "tensor is an expanded view, cannot write to it");
+	}
+	size_t idx[MAX_DIMS] = {0};
+	unroll_flat_index(flat_index, t->ndims, t->dims, idx);
+	size_t offset = index_to_offset(t->ndims, t->strides, idx);
+	uint8_t *data_ptr = tensor_u8(t);
+	data_ptr[offset] = value;
+	return TENSOR_OK;
+}
+
 static void print_value_f32(float x) { printf("%10.4f ", (double)x); }
 static void print_value_f64(double x) { printf("%10.4f ", x); }
 static void print_value_i64(int64_t x) { printf("%10lld ", (long long)x); }
+static void print_value_u8(uint8_t x) { printf("%10ld ", (long)x); }
 
-#define TENSOR_PRINT_SINGLE_VALUE(x) _Generic((x), float: print_value_f32, double: print_value_f64, int64_t: print_value_i64)(x)
+#define TENSOR_PRINT_SINGLE_VALUE(x) _Generic((x), float: print_value_f32, double: print_value_f64, int64_t: print_value_i64, uint8_t: print_value_u8)(x)
 #define TENSOR_PRINT_LOOP(TYPE)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    \
 	size_t op_dims_[MAX_DIMS] = {0};                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
 	memcpy(op_dims_, t->dims, t->ndims * sizeof(size_t));                                                                                                                                                                                                                                                                                                                                                                                                                                                          \
@@ -2495,6 +2661,9 @@ void tensor_print(const struct tensor *t, const char *label) {
 	case DATA_TYPE_INT64: {
 		TENSOR_PRINT_LOOP(int64_t);
 	}; break;
+	case DATA_TYPE_UINT8: {
+		TENSOR_PRINT_LOOP(uint8_t);
+	}; break;
 	}
 }
 
@@ -2508,13 +2677,17 @@ void tensor_print(const struct tensor *t, const char *label) {
 #define MAJOR_VERSION 1
 #define MINOR_VERSION 0
 #define TENSOR_FORTRAN_ORDER "False"
-#define TENSOR_BYTE_ORDER '<'
+#define TENSOR_LITTLE_ENDIAN_BYTE_ORDER '<'
+#define TENSOR_BIG_ENDIAN_BYTE_ORDER '>'
+#define TENSOR_BYTE_ORDER_DO_NOT_MATTER '|'
 #define TENSOR_FLOAT_DTYPE_TAG 'f'
 #define TENSOR_INTEGER_DTYPE_TAG 'i'
+#define TENSOR_UNSIGNED_INTEGER_DTYPE_TAG 'u'
 #define TENSOR_F32_SIZE_TAG '4'
 #define TENSOR_F64_SIZE_TAG '8'
 #define TENSOR_I32_SIZE_TAG '4'
 #define TENSOR_I64_SIZE_TAG '8'
+#define TENSOR_U8_SIZE_TAG '1'
 
 // {'descr': '<f4', 'fortran_order': False, 'shape': (3, 1), }
 
@@ -2537,11 +2710,15 @@ enum tensor_status tensor_save_npy(const struct tensor *t, const char *path) {
 	switch (t->dtype) {
 	case DATA_TYPE_FLOAT32: {
 		element_size = sizeof(float);
-		n = snprintf(config_ptr + pos, max_config_str_size_cap - pos, "{ 'descr': '%c%c%c', 'fortran_order': %s, 'shape': (", TENSOR_BYTE_ORDER, TENSOR_FLOAT_DTYPE_TAG, TENSOR_F32_SIZE_TAG, TENSOR_FORTRAN_ORDER);
+		n = snprintf(config_ptr + pos, max_config_str_size_cap - pos, "{ 'descr': '%c%c%c', 'fortran_order': %s, 'shape': (", TENSOR_LITTLE_ENDIAN_BYTE_ORDER, TENSOR_FLOAT_DTYPE_TAG, TENSOR_F32_SIZE_TAG, TENSOR_FORTRAN_ORDER);
 	}; break;
 	case DATA_TYPE_INT64: {
 		element_size = sizeof(int64_t);
-		n = snprintf(config_ptr + pos, max_config_str_size_cap - pos, "{ 'descr': '%c%c%c', 'fortran_order': %s, 'shape': (", TENSOR_BYTE_ORDER, TENSOR_INTEGER_DTYPE_TAG, TENSOR_I64_SIZE_TAG, TENSOR_FORTRAN_ORDER);
+		n = snprintf(config_ptr + pos, max_config_str_size_cap - pos, "{ 'descr': '%c%c%c', 'fortran_order': %s, 'shape': (", TENSOR_LITTLE_ENDIAN_BYTE_ORDER, TENSOR_INTEGER_DTYPE_TAG, TENSOR_I64_SIZE_TAG, TENSOR_FORTRAN_ORDER);
+	}; break;
+	case DATA_TYPE_UINT8: {
+		element_size = sizeof(uint8_t);
+		n = snprintf(config_ptr + pos, max_config_str_size_cap - pos, "{ 'descr': '%c%c%c', 'fortran_order': %s, 'shape': (", TENSOR_BYTE_ORDER_DO_NOT_MATTER, TENSOR_UNSIGNED_INTEGER_DTYPE_TAG, TENSOR_U8_SIZE_TAG, TENSOR_FORTRAN_ORDER);
 	}; break;
 	default:
 		SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_DTYPE, "tensor data type not knows, got: %d", (int)t->dtype);
@@ -2642,6 +2819,9 @@ struct tensor *tensor_load_npy(const char *path) {
 	} else if (strcmp(descr, "<i8") == 0) {
 		element_size = sizeof(int64_t);
 		dtype = DATA_TYPE_INT64;
+	} else if (strcmp(descr, "|u1") == 0) {
+		element_size = sizeof(uint8_t);
+		dtype = DATA_TYPE_UINT8;
 	} else {
 		free(config);
 		SET_ERROR_AND_RETURN_VALUE(TENSOR_ERR_DTYPE, NULL, "unknown data type found in the file: %s", descr);
@@ -2705,9 +2885,13 @@ cleanup:
 #undef TENSOR_I32_SIZE_TAG
 #undef TENSOR_F64_SIZE_TAG
 #undef TENSOR_F32_SIZE_TAG
+#undef TENSOR_U8_SIZE_TAG
+#undef TENSOR_UNSIGNED_INTEGER_DTYPE_TAG
 #undef TENSOR_INTEGER_DTYPE_TAG
 #undef TENSOR_FLOAT_DTYPE_TAG
-#undef TENSOR_BYTE_ORDER
+#undef TENSOR_LITTLE_ENDIAN_BYTE_ORDER
+#undef TENSOR_BIG_ENDIAN_BYTE_ORDER
+#undef TENSOR_BYTE_ORDER_DO_NOT_MATTER
 #undef TENSOR_FORTRAN_ORDER
 #undef MINOR_VERSION
 #undef MAJOR_VERSION
@@ -2906,6 +3090,10 @@ static void write_one(enum tensor_data_type dtype, unsigned char *out) {
 	case DATA_TYPE_INT64: {
 		int64_t one = 1;
 		memcpy(out, &one, sizeof(one)); /* 8 bytes */
+	} break;
+	case DATA_TYPE_UINT8: {
+		uint8_t one = 1;
+		memcpy(out, &one, sizeof(one)); /* 1 bytes */
 	} break;
 	}
 }

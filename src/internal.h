@@ -48,12 +48,16 @@ struct tensor {
 float *tensor_f32(const struct tensor *t);
 /* asserts dtype == INT64 and returns a pointer by casting data_ptr to the correct data type */
 int64_t *tensor_i64(const struct tensor *t);
+/* asserts dtype == UINT8 and returns a pointer by casting data_ptr to the correct data type */
+uint8_t *tensor_u8(const struct tensor *t);
 /* find the corresponding size value of a data type */
 size_t tensor_data_type_size(enum tensor_data_type type);
 /* find whether a tensor has a float data type */
 bool tensor_data_type_is_floating(enum tensor_data_type type);
-/* find whether a tensor has a integer data type */
-bool tensor_data_type_is_integer(enum tensor_data_type type);
+/* find whether a tensor has an integer data type */
+bool tensor_data_type_is_signed_integer(enum tensor_data_type type);
+/* find whether a tensor has an unsigned integer data type */
+bool tensor_data_type_is_unsigned_integer(enum tensor_data_type type);
 
 void tensor_error_report(enum tensor_status, const char *file, size_t line, const char *func, const char *fmt, ...) __attribute__((format(printf, 5, 6)));
 

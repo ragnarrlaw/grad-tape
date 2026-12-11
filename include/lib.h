@@ -56,6 +56,7 @@ enum tensor_binary_op_type {
 enum tensor_data_type {
 	DATA_TYPE_FLOAT32 = 0, /* a calloc'd tensor struct defaults to float32 */
 	DATA_TYPE_INT64,
+	DATA_TYPE_UINT8,
 	// the following types come later:
 	// DATA_TYPE_FLOAT64 — double-precision gradient checks (v1.1.0)
 	// DATA_TYPE_FLOAT16 / DATA_TYPE_BFLOAT16 — GPU, mixed precision (v2.0.0)
@@ -193,8 +194,10 @@ struct tensor *tensor_init(enum tensor_data_type dtype, const size_t ndims, cons
 struct tensor *tensor_init_bias(enum tensor_data_type dtype, size_t n_outputs);
 struct tensor *tensor_init_fill_f32(size_t ndims, const size_t *dims, float value);
 struct tensor *tensor_init_fill_i64(size_t ndims, const size_t *dims, int64_t value);
+struct tensor *tensor_init_fill_u8(size_t ndims, const size_t *dims, uint8_t value);
 struct tensor *tensor_init_from_f32_array(size_t ndims, const size_t *dims, size_t arr_len, const float *arr);
 struct tensor *tensor_init_from_i64_array(size_t ndims, const size_t *dims, size_t arr_len, const int64_t *arr);
+struct tensor *tensor_init_from_u8_array(size_t ndims, const size_t *dims, size_t arr_len, const uint8_t *arr);
 struct tensor *tensor_init_zero(enum tensor_data_type dtype, const size_t ndims, const size_t *dims);
 struct tensor *tensor_init_one(enum tensor_data_type dtype, const size_t ndims, const size_t *dims);
 struct tensor *tensor_init_eye(enum tensor_data_type dtype, const size_t ndims, const size_t *dims);
@@ -211,6 +214,7 @@ struct tensor *tensor_copy(const struct tensor *src);
 struct tensor *tensor_wrap(enum tensor_data_type dtype, void *block, size_t size_in_bytes, size_t ndims, const size_t *dims, const size_t *strides);
 enum tensor_status tensor_fill_in_place_f32(struct tensor *t, float value);
 enum tensor_status tensor_fill_in_place_i64(struct tensor *t, int64_t value);
+enum tensor_status tensor_fill_in_place_u8(struct tensor *t, uint8_t value);
 enum tensor_status tensor_fill_zero_in_place(struct tensor *t);
 enum tensor_status tensor_fill_one_in_place(struct tensor *t);
 enum tensor_status tensor_copy_to(const struct tensor *src, struct tensor *dst);
@@ -236,6 +240,8 @@ enum tensor_status tensor_get_flat_f32(const struct tensor *t, size_t flat_index
 enum tensor_status tensor_set_flat_f32(struct tensor *t, size_t flat_index, float value);
 enum tensor_status tensor_get_flat_i64(const struct tensor *t, size_t flat_index, int64_t *value_out);
 enum tensor_status tensor_set_flat_i64(struct tensor *t, size_t flat_index, int64_t value);
+enum tensor_status tensor_get_flat_u8(const struct tensor *t, size_t flat_index, uint8_t *value_out);
+enum tensor_status tensor_set_flat_u8(struct tensor *t, size_t flat_index, uint8_t value);
 
 enum tensor_status tensor_matmul(const struct tensor *a, const struct tensor *b, struct tensor *out);
 
@@ -246,6 +252,7 @@ struct tensor *tensor_swapaxes(const struct tensor *src, size_t axis_to_swap, si
 
 enum tensor_status tensor_item_f32(const struct tensor *src, float *value);	  // return the value of a [1, 1] - single element tensor
 enum tensor_status tensor_item_i64(const struct tensor *src, int64_t *value); // return the value of a [1, 1] - single element tensor
+enum tensor_status tensor_item_u8(const struct tensor *src, uint8_t *value);  // return the value of a [1, 1] - single element tensor
 
 enum tensor_status tensor_matmul_add_to(const struct tensor *a, const struct tensor *b, struct tensor *out);
 enum tensor_status tensor_sum_over_broadcast_axes_add_to(const struct tensor *src, struct tensor *broadcasted);
