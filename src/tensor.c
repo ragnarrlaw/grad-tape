@@ -284,6 +284,40 @@ enum tensor_status tensor_info(const struct tensor *t, struct tensor_info *out) 
 	return TENSOR_OK;
 }
 
+void tensor_info_print(const struct tensor_info *info) {
+	CHECK_OR_RETURN(info != NULL, TENSOR_ERR_ARGUMENT, "input tensor info set to NULL");
+
+	const char *dtype_str = tensor_dtype_to_char(info->dtype);
+
+	size_t safe_ndims = info->ndims <= MAX_DIMS ? info->ndims : MAX_DIMS;
+
+	printf("tensor_info {\n");
+	if (info->data_ptr != NULL) {
+		printf("  data_ptr      : %p\n", info->data_ptr);
+	} else {
+		printf("  data_ptr      : NULL\n");
+	}
+	printf("  dtype         : %s (%d)\n", dtype_str, (int)info->dtype);
+	printf("  n_elements    : %zu\n", info->n_elements);
+	printf("  ndims         : %zu\n", info->ndims);
+
+	printf("  dims          : [");
+	for (size_t i = 0; i < safe_ndims; i++) {
+		printf("%s%zu", i > 0 ? ", " : "", info->dims[i]);
+	}
+	printf("%s]\n", info->ndims > MAX_DIMS ? ", ..." : "");
+
+	printf("  strides       : [");
+	for (size_t i = 0; i < safe_ndims; i++) {
+		printf("%s%zu", i > 0 ? ", " : "", info->strides[i]);
+	}
+	printf("%s]\n", info->ndims > MAX_DIMS ? ", ..." : "");
+
+	printf("  is_contiguous : %s\n", info->is_contiguous ? "true" : "false");
+	printf("  is_view       : %s\n", info->is_view ? "true" : "false");
+	printf("}\n");
+}
+
 struct tensor *tensor_init_bias(enum tensor_data_type dtype, size_t n_outputs) {
 	CHECK_OR_RETURN_NULL(n_outputs > 0, TENSOR_ERR_ARGUMENT, "number of elements in the tensor set to zero");
 	CHECK_OR_RETURN_NULL(tensor_data_type_is_floating(dtype), TENSOR_ERR_DTYPE, "bias must have a floating type, got %d", (int)dtype);

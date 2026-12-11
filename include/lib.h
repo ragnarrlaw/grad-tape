@@ -296,6 +296,7 @@ enum tensor_status tensor_index_select(const struct tensor *src, size_t dim, con
 enum tensor_status tensor_count_equal(const struct tensor *a, const struct tensor *b, size_t *count_out);
 
 void tensor_print(const struct tensor *t, const char *label);
+void tensor_info_print(const struct tensor_info *info);
 
 // numpy save tensor formats - only v1.0.0 is supported
 enum tensor_status tensor_save_npy(const struct tensor *t, const char *path);
