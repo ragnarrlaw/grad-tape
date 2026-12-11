@@ -24,7 +24,6 @@ enum tensor_status save_safetensors(const struct model *m, const char *path) {
 	char *json_str = NULL;
 	size_t json_str_len = 0;
 	struct json_writer jw;
-	size_t total_bytes_written = 0;
 	s = json_writer_init(&jw, 1024);
 
 	if (s != TENSOR_OK) {
