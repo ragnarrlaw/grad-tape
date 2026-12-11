@@ -1,6 +1,7 @@
 #include "internal.h"
 #include "lib.h"
 #include <stdint.h>
+#include <string.h>
 
 float *tensor_f32(const struct tensor *t) {
 	INTERNAL_ASSERT(t->dtype == DATA_TYPE_FLOAT32, "tensors must have the type float, got %d", (int)t->dtype);
@@ -100,4 +101,21 @@ enum tensor_status tensor_calculate_total_elements(const size_t ndims, const siz
 	}
 	*n_elements = total;
 	return TENSOR_OK;
+}
+
+const char *tensor_dtype_to_char(enum tensor_data_type dtype) {
+	switch (dtype) {
+	case DATA_TYPE_INT64: {
+		return "i64";
+	};
+	case DATA_TYPE_UINT8: {
+		return "u8";
+	};
+	case DATA_TYPE_FLOAT32: {
+		return "f32";
+	};
+	default: {
+		return "unkown";
+	};
+	}
 }

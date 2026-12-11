@@ -59,6 +59,8 @@ bool tensor_data_type_is_signed_integer(enum tensor_data_type type);
 /* find whether a tensor has an unsigned integer data type */
 bool tensor_data_type_is_unsigned_integer(enum tensor_data_type type);
 
+const char *tensor_dtype_to_char(enum tensor_data_type dtype);
+
 void tensor_error_report(enum tensor_status, const char *file, size_t line, const char *func, const char *fmt, ...) __attribute__((format(printf, 5, 6)));
 
 enum node_operation {
