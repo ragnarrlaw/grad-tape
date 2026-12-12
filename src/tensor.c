@@ -1,5 +1,6 @@
 #include "internal.h"
 #include "lib.h"
+#include <float.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -203,6 +204,11 @@ static void print_value_f32(float x);
 static void print_value_f64(double x);
 static void print_value_i64(int64_t x);
 static void print_value_u8(uint8_t x);
+
+// casting function helpers
+static bool double_fits_u8(double value);
+static bool double_fits_i64(double value);
+static bool double_fits_f32(double value);
 
 struct tensor *tensor_init(enum tensor_data_type dtype, const size_t ndims, const size_t *dims) {
 	CHECK_OR_RETURN_NULL(dtype == DATA_TYPE_FLOAT32 || dtype == DATA_TYPE_INT64 || dtype == DATA_TYPE_UINT8, TENSOR_ERR_DTYPE, "unkown data type provided %d", (int)dtype);
@@ -2933,6 +2939,110 @@ cleanup:
 #undef META_DATA_HEADER_ALIGNMENT
 #undef META_DATA_HEADER_PREFIX_SIZE
 #undef MAGIC_BYTES
+
+#define CAST_AFFINE_LOOP(FROM_TYPE, TO_TYPE, FITS_CHECK)                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+	size_t idx_[MAX_DIMS] = {0};                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+	const FROM_TYPE *from_data_ptr_ = (const FROM_TYPE *)from->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+	TO_TYPE *to_data_ptr_ = (TO_TYPE *)to->data_ptr;                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+	do {                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           \
+		size_t from_offset_ = index_to_offset(from->ndims, from->strides, idx_);                                                                                                                                                                                                                                                                                                                                                                                                                                   \
+		size_t to_offset_ = index_to_offset(to->ndims, to->strides, idx_);                                                                                                                                                                                                                                                                                                                                                                                                                                         \
+		double scaled_ = (double)from_data_ptr_[from_offset_] * scale + offset;                                                                                                                                                                                                                                                                                                                                                                                                                                    \
+		if (FITS_CHECK(scaled_) == false) {                                                                                                                                                                                                                                                                                                                                                                                                                                                                        \
+			SET_ERROR(TENSOR_ERR_RANGE, "cast from %s to %s: value out of range", #FROM_TYPE, #TO_TYPE);                                                                                                                                                                                                                                                                                                                                                                                                           \
+			s = TENSOR_ERR_RANGE;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  \
+			goto cleanup;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          \
+		}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          \
+		to_data_ptr_[to_offset_] = (TO_TYPE)scaled_;                                                                                                                                                                                                                                                                                                                                                                                                                                                               \
+	} while (index_advance(from->ndims, from->dims, idx_));
+
+enum tensor_status tensor_cast(const struct tensor *from, struct tensor *to) {
+	CHECK_OR_RETURN_STATUS(from != NULL, TENSOR_ERR_ARGUMENT, "input tensor from is set to NULL");
+	CHECK_OR_RETURN_STATUS(to != NULL, TENSOR_ERR_ARGUMENT, "input tensor to is set to NULL");
+	if (from->dtype == to->dtype) {
+		return tensor_copy_to(from, to);
+	}
+	return tensor_cast_affine(from, 1.0, 0.0, to);
+}
+
+enum tensor_status tensor_cast_affine(const struct tensor *from, double scale, double offset, struct tensor *to) {
+	CHECK_OR_RETURN_STATUS(from != NULL, TENSOR_ERR_ARGUMENT, "input tensor from is set to NULL");
+	CHECK_OR_RETURN_STATUS(isfinite(scale) == true, TENSOR_ERR_ARGUMENT, "input scale must be a finite value");
+	CHECK_OR_RETURN_STATUS(isfinite(offset) == true, TENSOR_ERR_ARGUMENT, "input offset must be a finite value");
+	CHECK_OR_RETURN_STATUS(to != NULL, TENSOR_ERR_ARGUMENT, "input tensor to is set to NULL");
+	CHECK_OR_RETURN_STATUS(from->ndims == to->ndims, TENSOR_ERR_SHAPE, "input tensor 'from' and 'to' have different dimensions");
+	for (size_t j = to->ndims; j-- > 0;) {
+		CHECK_OR_RETURN_STATUS(to->strides[j] != 0, TENSOR_ERR_LAYOUT, "input tensor 'to' is an expanded view, cannot write to an expanded tensor");
+		CHECK_OR_RETURN_STATUS(to->dims[j] == from->dims[j], TENSOR_ERR_SHAPE, "input tensor 'from' and 'to' have different dimensions at %zu, from: %zu, and to: %zu", j, from->dims[j], to->dims[j]);
+	}
+
+	enum tensor_status s = TENSOR_OK;
+
+	switch (from->dtype) {
+	case DATA_TYPE_UINT8: {
+		switch (to->dtype) {
+		case DATA_TYPE_UINT8: {
+			CAST_AFFINE_LOOP(uint8_t, uint8_t, double_fits_u8);
+		}; break;
+		case DATA_TYPE_INT64: {
+			CAST_AFFINE_LOOP(uint8_t, int64_t, double_fits_i64);
+		}; break;
+		case DATA_TYPE_FLOAT32: {
+			CAST_AFFINE_LOOP(uint8_t, float, double_fits_f32);
+		}; break;
+		default: {
+			INTERNAL_ASSERT(false, "unsupported data type %d in the tensor cast function - cast 'to' tensor", (int)(to->dtype));
+		};
+		}
+	}; break;
+	case DATA_TYPE_INT64: {
+		switch (to->dtype) {
+		case DATA_TYPE_UINT8: {
+			CAST_AFFINE_LOOP(int64_t, uint8_t, double_fits_u8);
+		}; break;
+		case DATA_TYPE_INT64: {
+			CAST_AFFINE_LOOP(int64_t, int64_t, double_fits_i64);
+		}; break;
+		case DATA_TYPE_FLOAT32: {
+			CAST_AFFINE_LOOP(int64_t, float, double_fits_f32);
+		}; break;
+		default: {
+			INTERNAL_ASSERT(false, "unsupported data type %d in the tensor cast function - cast 'to' tensor", (int)(to->dtype));
+		};
+		}
+	}; break;
+	case DATA_TYPE_FLOAT32: {
+		switch (to->dtype) {
+		case DATA_TYPE_UINT8: {
+			CAST_AFFINE_LOOP(float, uint8_t, double_fits_u8);
+		}; break;
+		case DATA_TYPE_INT64: {
+			CAST_AFFINE_LOOP(float, int64_t, double_fits_i64);
+		}; break;
+		case DATA_TYPE_FLOAT32: {
+			CAST_AFFINE_LOOP(float, float, double_fits_f32);
+		}; break;
+		default: {
+			INTERNAL_ASSERT(false, "unsupported data type %d in the tensor cast function - cast 'to' tensor", (int)(to->dtype));
+		};
+		}
+	}; break;
+	default: {
+		INTERNAL_ASSERT(false, "unsupported data type %d in the tensor cast function - cast 'from' tensor", (int)(from->dtype));
+	};
+	}
+	return TENSOR_OK;
+
+cleanup:
+	tensor_fill_zero_in_place(to);
+	return s;
+}
+
+#undef CAST_AFFINE_LOOP
+
+static bool double_fits_u8(double value) { return value > -1.0 && value < 256.0; }
+static bool double_fits_i64(double value) { return value >= -9223372036854775808.0 && value < 9223372036854775808.0; }
+static bool double_fits_f32(double value) { return value >= -FLT_MAX && value <= FLT_MAX; }
 
 static inline float sigmoid_f32(float x) {
 	if (x >= 0.0f) {
