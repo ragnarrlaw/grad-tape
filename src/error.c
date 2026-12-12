@@ -64,6 +64,8 @@ const char *tensor_status_name(enum tensor_status status) {
 		return "FORMAT";
 	case TENSOR_ERR_VALUE:
 		return "VALUE";
+	case TENSOR_ERR_RANGE:
+		return "RANGE";
 	default:
 		return "UNKNOWN";
 	}
@@ -140,6 +142,7 @@ void test_tensor_error_status_name(void) {
 	ASSERT_EQ_STRING(tensor_status_name(TENSOR_ERR_DTYPE), "DATA_TYPE");
 	ASSERT_EQ_STRING(tensor_status_name(TENSOR_ERR_FORMAT), "FORMAT");
 	ASSERT_EQ_STRING(tensor_status_name(TENSOR_ERR_VALUE), "VALUE");
+	ASSERT_EQ_STRING(tensor_status_name(TENSOR_ERR_RANGE), "RANGE");
 	ASSERT_EQ_STRING(tensor_status_name(100), "UNKNOWN");
 }
 

@@ -75,6 +75,7 @@ enum tensor_status {
 	TENSOR_ERR_DTYPE,			/* data type errors */
 	TENSOR_ERR_FORMAT,			/* for any format related errors in IO */
 	TENSOR_ERR_VALUE,			/* for any value related errors in IO */
+	TENSOR_ERR_RANGE,			/* for any numerical range issues - if a value doesn't fit another type in casting return this */
 	TENSOR_ERR_INTERNAL,		/* a bug inside the library (used by INTERNAL_ASSERT just before it aborts) */
 };
 
@@ -294,6 +295,9 @@ enum tensor_status tensor_index_select(const struct tensor *src, size_t dim, con
 
 // counts how many positions in two tensors hold the same value
 enum tensor_status tensor_count_equal(const struct tensor *a, const struct tensor *b, size_t *count_out);
+
+enum tensor_status tensor_cast(const struct tensor *from, struct tensor *to);
+enum tensor_status tensor_cast_affine(const struct tensor *from, double scale, double offset, struct tensor *to);
 
 void tensor_print(const struct tensor *t, const char *label);
 void tensor_info_print(const struct tensor_info *info);
