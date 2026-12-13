@@ -244,6 +244,9 @@ enum tensor_status tensor_set_flat_i64(struct tensor *t, size_t flat_index, int6
 enum tensor_status tensor_get_flat_u8(const struct tensor *t, size_t flat_index, uint8_t *value_out);
 enum tensor_status tensor_set_flat_u8(struct tensor *t, size_t flat_index, uint8_t value);
 
+enum tensor_status tensor_get_flat_as_f64(const struct tensor *t, size_t flat_index, double *value_out);
+enum tensor_status tensor_set_flat_from_f64(struct tensor *t, size_t flat_index, double value);
+
 enum tensor_status tensor_matmul(const struct tensor *a, const struct tensor *b, struct tensor *out);
 
 // axis_order take the INDICES of the dimensions to swap -> [0, 1, 2, 3, 4, 5, 6, 7] -> [0, 3, 1, 5, 4, 2, 6, 7]

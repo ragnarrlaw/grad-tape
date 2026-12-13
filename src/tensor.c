@@ -1,6 +1,7 @@
 #include "internal.h"
 #include "lib.h"
 #include <float.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -2640,6 +2641,66 @@ enum tensor_status tensor_set_flat_u8(struct tensor *t, size_t flat_index, uint8
 	size_t offset = index_to_offset(t->ndims, t->strides, idx);
 	uint8_t *data_ptr = tensor_u8(t);
 	data_ptr[offset] = value;
+	return TENSOR_OK;
+}
+
+enum tensor_status tensor_get_flat_as_f64(const struct tensor *t, size_t flat_index, double *value_out) {
+	CHECK_OR_RETURN_STATUS(t != NULL, TENSOR_ERR_ARGUMENT, "input tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(value_out != NULL, TENSOR_ERR_ARGUMENT, "output value set to NULL");
+	CHECK_OR_RETURN_STATUS(t->n_elements > flat_index, TENSOR_ERR_ARGUMENT, "input flat index is out of bounds, tensor has elements: %zu, index: %zu", t->n_elements, flat_index);
+	size_t idx[MAX_DIMS] = {0};
+	unroll_flat_index(flat_index, t->ndims, t->dims, idx);
+	size_t offset = index_to_offset(t->ndims, t->strides, idx);
+	switch (t->dtype) {
+	case DATA_TYPE_UINT8: {
+		uint8_t *data_ptr = tensor_u8(t);
+		*value_out = (double)data_ptr[offset];
+	}; break;
+	case DATA_TYPE_FLOAT32: {
+		float *data_ptr = tensor_f32(t);
+		*value_out = (double)data_ptr[offset];
+	}; break;
+	case DATA_TYPE_INT64: {
+		int64_t *data_ptr = tensor_i64(t);
+		*value_out = (double)data_ptr[offset];
+	}; break;
+	default: {
+		INTERNAL_ASSERT(false, "unsupported data type %d", (int)(t->dtype));
+	};
+	}
+	return TENSOR_OK;
+}
+
+enum tensor_status tensor_set_flat_from_f64(struct tensor *t, size_t flat_index, double value) {
+	CHECK_OR_RETURN_STATUS(t != NULL, TENSOR_ERR_ARGUMENT, "input tensor set to NULL");
+	CHECK_OR_RETURN_STATUS(t->n_elements > flat_index, TENSOR_ERR_ARGUMENT, "input flat index is out of bounds, tensor has elements: %zu, index: %zu", t->n_elements, flat_index);
+	for (size_t i = 0; i < t->ndims; i++) {
+		CHECK_OR_RETURN_STATUS(t->strides[i] != 0, TENSOR_ERR_LAYOUT, "tensor is an expanded view, cannot write to it");
+	}
+	size_t idx[MAX_DIMS] = {0};
+	unroll_flat_index(flat_index, t->ndims, t->dims, idx);
+	size_t offset = index_to_offset(t->ndims, t->strides, idx);
+
+	switch (t->dtype) {
+	case DATA_TYPE_UINT8: {
+		CHECK_OR_RETURN_STATUS(double_fits_u8(value) == true, TENSOR_ERR_RANGE, "given value %lf does not fit uint8 type, conversion can not be performed safely", value);
+		uint8_t *data_ptr = tensor_u8(t);
+		data_ptr[offset] = (uint8_t)value;
+	}; break;
+	case DATA_TYPE_FLOAT32: {
+		CHECK_OR_RETURN_STATUS(isnan(value) == true || double_fits_f32(value) == true, TENSOR_ERR_RANGE, "given value %lf does not fit float32 type, conversion can not be performed safely", value);
+		float *data_ptr = tensor_f32(t);
+		data_ptr[offset] = (float)value;
+	}; break;
+	case DATA_TYPE_INT64: {
+		CHECK_OR_RETURN_STATUS(double_fits_i64(value) == true, TENSOR_ERR_RANGE, "given value %lf does not fit int64 type, conversion can not be performed safely", value);
+		int64_t *data_ptr = tensor_i64(t);
+		data_ptr[offset] = (int64_t)value;
+	}; break;
+	default: {
+		INTERNAL_ASSERT(false, "unsupported data type %d", (int)(t->dtype));
+	};
+	}
 	return TENSOR_OK;
 }
 
