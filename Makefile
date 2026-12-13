@@ -80,11 +80,17 @@ npy-format: $(SOURCES) examples/4-npy-format/save-tensor.c
 run-npy-format: npy-format
 	./build/save-tensor-npy-format
 
-safetensors-format: $(SOURCES) examples/5-safetensors/save-tests/save-model.c
-	$(CC) $(CFLAGS) $(SAN) $(SOURCES) examples/5-safetensors/save-tests/save-model.c -o build/safetensors-format -lm
+safetensors-format-save: $(SOURCES) examples/5-safetensors/save-tests/save-model.c
+	$(CC) $(CFLAGS) $(SAN) $(SOURCES) examples/5-safetensors/save-tests/save-model.c -o build/safetensors-format-save -lm
 
-run-safetensors-format: safetensors-format
-	./build/safetensors-format
+run-safetensors-format-save: safetensors-format-save
+	./build/safetensors-format-save
+
+safetensors-format-load: $(SOURCES) examples/5-safetensors/load-tests/load-model.c
+	$(CC) $(CFLAGS) $(SAN) $(SOURCES) examples/5-safetensors/load-tests/load-model.c -o build/safetensors-format-load -lm
+
+run-safetensors-format-load: safetensors-format-load
+	./build/safetensors-format-load
 
 .PHONY: clean test clean init
 -include $(OBJECTS:.o=.d) $(TEST_OBJECTS:.o=.d)
