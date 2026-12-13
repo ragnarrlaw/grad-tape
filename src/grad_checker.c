@@ -26,15 +26,17 @@ enum tensor_status grad_check(struct model *m, objective_fn obj_fn, void *ctx_ob
 	CHECK_OR_RETURN_STATUS(obj_fn != NULL, TENSOR_ERR_ARGUMENT, "input object function is set to NULL");
 	CHECK_OR_RETURN_STATUS(report_out != NULL, TENSOR_ERR_ARGUMENT, "output report of the gradient checker is set to NULL");
 
-	if (cfg == NULL) {
-		switch (m->dtype) {
-		case DATA_TYPE_FLOAT32: {
+	switch (m->dtype) {
+	case DATA_TYPE_FLOAT32: {
+		if (cfg == NULL) {
 			cfg = &GRAD_CHECK_DEFAULT_F32;
-		}; break;
-		default:
-			SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_DTYPE, "data type not permitted for this operation, only the float32 is permitted as of now");
 		}
+	}; break;
+	default:
+		SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_DTYPE, "data type not permitted for this operation, only the float32 is permitted as of now");
 	}
+	CHECK_OR_RETURN_STATUS(isfinite(cfg->eps) == true && cfg->eps > 0.0, TENSOR_ERR_ARGUMENT, "eps must be finite and positive");
+	CHECK_OR_RETURN_STATUS(cfg->atol >= 0.0 && cfg->rtol >= 0.0 && (cfg->atol + cfg->rtol) > 0.0, TENSOR_ERR_ARGUMENT, "tolerances must be non-negative and not both zero");
 
 	struct tape *t = tape_init(10);
 	if (t == NULL) {
@@ -80,41 +82,51 @@ enum tensor_status grad_check(struct model *m, objective_fn obj_fn, void *ctx_ob
 	// nudge in the opposite direction and measure for a single parameter
 	for (size_t i = 0; i < m->parameter_count; i++) {
 		for (size_t j = 0; j < m->parameters[i].parameter->value->n_elements; j++) {
-			float g_analytical_f = 0.0;
+			double g_analytical = 0.0;
 
-			s = tensor_get_flat_f32(m->parameters[i].parameter->gradient, j, &g_analytical_f);
+			s = tensor_get_flat_as_f64(m->parameters[i].parameter->gradient, j, &g_analytical);
 			if (s != TENSOR_OK) {
 				tape_free(t);
 				return s;
 			}
-			double g_analytical = (double)g_analytical_f;
 
 			// record the weight
-			float weight = 0.0;
-			s = tensor_get_flat_f32(m->parameters[i].parameter->value, j, &weight);
+			double weight = 0.0;
+			s = tensor_get_flat_as_f64(m->parameters[i].parameter->value, j, &weight);
 			if (s != TENSOR_OK) {
 				tape_free(t);
 				return s;
 			}
 
 			// nudge up - record loss
-			s = tensor_set_flat_f32(m->parameters[i].parameter->value, j, weight + cfg->eps);
+			s = tensor_set_flat_from_f64(m->parameters[i].parameter->value, j, weight + cfg->eps);
 			if (s != TENSOR_OK) {
-				tensor_set_flat_f32(m->parameters[i].parameter->value, j, weight);
+				tensor_set_flat_from_f64(m->parameters[i].parameter->value, j, weight);
+				tape_free(t);
+				return s;
+			}
+			double up = 0.0;
+			s = tensor_get_flat_as_f64(m->parameters[i].parameter->value, j, &up);
+			if (s != TENSOR_OK) {
+				tensor_set_flat_from_f64(m->parameters[i].parameter->value, j, weight);
 				tape_free(t);
 				return s;
 			}
 			loss = obj_fn(ctx_obj_fn, t);
 			if (loss == NULL) {
-				tensor_set_flat_f32(m->parameters[i].parameter->value, j, weight);
+				tensor_set_flat_from_f64(m->parameters[i].parameter->value, j, weight);
 				tape_free(t);
 				return tensor_last_error()->status;
 			}
+			if (loss->value->n_elements != 1) {
+				tape_free(t);
+				SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_SHAPE, "objective must return a scalar loss, got %zu elements", loss->value->n_elements);
+			}
 
-			float nudge_up_loss = 0.0;
-			s = tensor_item_f32(loss->value, &nudge_up_loss);
+			double nudge_up_loss = 0.0;
+			s = tensor_get_flat_as_f64(loss->value, 0, &nudge_up_loss);
 			if (s != TENSOR_OK) {
-				tensor_set_flat_f32(m->parameters[i].parameter->value, j, weight);
+				tensor_set_flat_from_f64(m->parameters[i].parameter->value, j, weight);
 				tape_free(t);
 				return s;
 			}
@@ -122,36 +134,49 @@ enum tensor_status grad_check(struct model *m, objective_fn obj_fn, void *ctx_ob
 			tape_reset(t);
 
 			// nudge down - record loss
-			s = tensor_set_flat_f32(m->parameters[i].parameter->value, j, weight - cfg->eps);
+			s = tensor_set_flat_from_f64(m->parameters[i].parameter->value, j, weight - cfg->eps);
 			if (s != TENSOR_OK) {
-				tensor_set_flat_f32(m->parameters[i].parameter->value, j, weight);
+				tensor_set_flat_from_f64(m->parameters[i].parameter->value, j, weight);
+				tape_free(t);
+				return s;
+			}
+			double down = 0.0;
+			s = tensor_get_flat_as_f64(m->parameters[i].parameter->value, j, &down);
+			if (s != TENSOR_OK) {
+				tensor_set_flat_from_f64(m->parameters[i].parameter->value, j, weight);
 				tape_free(t);
 				return s;
 			}
 			loss = obj_fn(ctx_obj_fn, t);
 			if (loss == NULL) {
-				tensor_set_flat_f32(m->parameters[i].parameter->value, j, weight);
+				tensor_set_flat_from_f64(m->parameters[i].parameter->value, j, weight);
 				tape_free(t);
 				return tensor_last_error()->status;
 			}
 
-			float nudge_down_loss = 0.0;
-			s = tensor_item_f32(loss->value, &nudge_down_loss);
+			double nudge_down_loss = 0.0;
+			s = tensor_get_flat_as_f64(loss->value, 0, &nudge_down_loss);
 			if (s != TENSOR_OK) {
-				tensor_set_flat_f32(m->parameters[i].parameter->value, j, weight);
+				tensor_set_flat_from_f64(m->parameters[i].parameter->value, j, weight);
 				tape_free(t);
 				return s;
 			}
 			tape_reset(t);
 
 			// rest the weight
-			s = tensor_set_flat_f32(m->parameters[i].parameter->value, j, weight);
+			s = tensor_set_flat_from_f64(m->parameters[i].parameter->value, j, weight);
 			if (s != TENSOR_OK) {
 				tape_free(t);
 				return s;
 			}
 
-			double g_numerical = (nudge_up_loss - nudge_down_loss) / (2 * cfg->eps);
+			double actual_step = (double)up - (double)down;
+			if (actual_step <= 0.0) {
+				tape_free(t);
+				SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_ARGUMENT, "eps %g too small for weight %g at parameter %zu, element %zu", cfg->eps, weight, i, j);
+			}
+			double g_numerical = ((double)nudge_up_loss - (double)nudge_down_loss) / actual_step;
+
 			double absolute_error = fabs(g_analytical - g_numerical);
 			double relative_error = ((double)absolute_error / fmax((double)fmax(fabs(g_analytical), fabs(g_numerical)), 1e-12));
 			double tolerance = cfg->atol + cfg->rtol * (double)fmax(fabs(g_analytical), fabs(g_numerical));
@@ -171,7 +196,7 @@ enum tensor_status grad_check(struct model *m, objective_fn obj_fn, void *ctx_ob
 				n_failed++;
 			}
 
-			double criterion = (absolute_error / tolerance);
+			double criterion = (has_inf == true) ? INFINITY : absolute_error / tolerance;
 
 			if (worst_criterion <= criterion) {
 				worst_criterion = criterion;
@@ -201,6 +226,7 @@ enum tensor_status grad_check(struct model *m, objective_fn obj_fn, void *ctx_ob
 	} else {
 		report_out->worst_param_name[0] = '\0';
 	}
+	report_out->worst_param_name[PARAMETER_NAME_LENGTH - 1] = '\0';
 	report_out->worst_elem_idx = worst_elem_idx;
 	report_out->worst_numerical = worst_numerical;
 	report_out->worst_analytical = worst_analytical;
@@ -216,18 +242,32 @@ enum tensor_status grad_check(struct model *m, objective_fn obj_fn, void *ctx_ob
 
 void grad_check_report_status(const struct gradient_check_report *report) {
 	CHECK_OR_RETURN(report != NULL, TENSOR_ERR_ARGUMENT, "gradient checker report is set to NULL");
-	if (report->passed) {
+	if (report->passed == true) {
 		printf("gradient check " COLOR_GREEN "passed" COLOR_RESET ", number of total checks performed: %zu.\n", report->n_checked);
+		printf("maximum absolute error: %g (largest |analytical - numerical| seen)\n", report->max_abs_err);
+		printf("maximum relative error: %g (largest relative error seen)\n", report->max_rel_err);
 	} else {
 		printf("gradient check " COLOR_RED "failed." COLOR_RESET "\n");
 		printf("number of checks failed: %zu out of total checks: %zu\n", report->n_failed, report->n_checked);
 		printf("gradients had non-finite values (Inf/NaN): %s\n", report->had_non_finite ? "true" : "false");
-		printf("maximum absolute error: %lf (largest |analytical - numerical| seen)\n", report->max_abs_err);
-		printf("maximum relative error: %lf (largest relative error seen)\n", report->max_rel_err);
+		printf("maximum absolute error: %g (largest |analytical - numerical| seen)\n", report->max_abs_err);
+		printf("maximum relative error: %g (largest relative error seen)\n", report->max_rel_err);
 		printf("worst parameter name: %s\n", report->worst_param_name);
-		printf("worst parameter index: %zu (index into the mdel's parameter list)\n", report->worst_param_idx);
+		printf("worst parameter index: %zu (index into the model's parameter list)\n", report->worst_param_idx);
 		printf("worst element index: %zu (flat element offset inside that parameter tensor)\n", report->worst_elem_idx);
-		printf("worst analytical gradient: %lf (what tape_backward computed)\n", report->worst_analytical);
-		printf("worst numerical gradient: %lf (what (L(w+eps) - L(w-eps)) / (2*eps) computed)\n", report->worst_numerical);
+		printf("worst analytical gradient: %g (what tape_backward computed)\n", report->worst_analytical);
+		printf("worst numerical gradient: %g (what (L(w+eps) - L(w-eps)) / (up - down) computed)\n", report->worst_numerical);
 	}
 }
+
+#undef COLOR_RESET
+#undef COLOR_GREEN
+#undef COLOR_RED
+
+#ifdef TENSOR_TEST
+
+#include "test.h"
+
+void grad_checker_run_tests(void) {}
+
+#endif /* ifdef TENSOR_TEST */
