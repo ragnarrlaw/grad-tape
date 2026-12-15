@@ -5,7 +5,7 @@ build/
 .idea
 .code
 examples/3-mnist/data/mnist/
-examples/3-mnist/data/mnist/train/*.safetensors
+examples/3-mnist/train/*.safetensors
 examples/4-npy-format/*.npy
 examples/5-safetensors/load-tests/*.safetensors
 examples/5-safetensors/save-tests/*.safetensors
