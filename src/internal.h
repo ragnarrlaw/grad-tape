@@ -75,6 +75,7 @@ enum node_operation {
 	NODE_OP_SIGMOID,
 	NODE_OP_SUM_ALL,
 	NODE_OP_MSE,
+	NODE_OP_SOFTMAX,
 	NODE_OP_SOFTMAX_CE_HARD_LABELS,
 	NODE_OP_SOFTMAX_CE_SOFT_LABELS,
 };
@@ -86,6 +87,9 @@ union node_op_settings {
 	struct {
 		int64_t axis;
 	} reduce;
+	struct {
+		int64_t axis;
+	} softmax;
 	struct {
 		int64_t stride[2], padding[2];
 	} conv2d;

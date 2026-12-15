@@ -543,6 +543,58 @@ struct node *node_op_sigmoid(struct tape *t, struct node *x) {
 	return n;
 }
 
+struct node *node_op_softmax(struct tape *t, struct node *x, size_t axis) {
+	CHECK_OR_RETURN_NULL(t != NULL, TENSOR_ERR_ARGUMENT, "tape argument is set to NULL");
+	CHECK_OR_RETURN_NULL(x != NULL, TENSOR_ERR_ARGUMENT, "input node 'x' is set to NULL");
+	CHECK_OR_RETURN_NULL(x->value != NULL, TENSOR_ERR_ARGUMENT, "values tensor of node 'x' is set to NULL");
+	CHECK_OR_RETURN_NULL(x->value->ndims > axis, TENSOR_ERR_ARGUMENT, "axis mentioned must be equal to or less than %zu of the input node 'x'", x->value->ndims - 1);
+
+	struct tensor *values = tensor_init(x->value->dtype, x->value->ndims, x->value->dims);
+	if (values == NULL) {
+		return NULL;
+	}
+
+	enum tensor_status s = tensor_softmax(x->value, axis, values);
+	if (s != TENSOR_OK) {
+		tensor_free(values);
+		return NULL;
+	}
+
+	struct tensor *grads = NULL;
+	bool requires_grad = x->requires_grad;
+	if (requires_grad == true) {
+		grads = tensor_init_zero(x->value->dtype, x->value->ndims, x->value->dims);
+		if (grads == NULL) {
+			tensor_free(values);
+			return NULL;
+		}
+	}
+
+	struct node *n = node_init();
+	if (n == NULL) {
+		tensor_free(grads);
+		tensor_free(values);
+		return NULL;
+	}
+
+	if (tape_add_node(t, n) != TENSOR_OK) {
+		tensor_free(grads);
+		tensor_free(values);
+		free(n);
+		return NULL;
+	}
+
+	n->requires_grad = requires_grad;
+	n->value = values;
+	n->gradient = grads;
+	n->parents[0] = x;
+	n->input_count = 1;
+	n->op = NODE_OP_SOFTMAX;
+	n->node_op_settings.softmax.axis = axis;
+	n->saved = NULL;
+	return n;
+}
+
 struct node *node_op_sum_all(struct tape *t, struct node *x) {
 	CHECK_OR_RETURN_NULL(t != NULL, TENSOR_ERR_ARGUMENT, "tape argument is set to NULL");
 	CHECK_OR_RETURN_NULL(x != NULL, TENSOR_ERR_ARGUMENT, "input node 'x' is set to NULL");
@@ -969,6 +1021,16 @@ enum tensor_status tape_backward(struct tape *t, struct node *loss) {
 			for (size_t j = 0; j < t->list[i]->input_count; j++) {
 				if (n->parents[j]->requires_grad) {
 					s = tensor_sigmoid_backward_add_to(n->value, n->gradient, n->parents[j]->gradient);
+					if (s != TENSOR_OK) {
+						return s;
+					}
+				}
+			}
+		}; break;
+		case NODE_OP_SOFTMAX: {
+			for (size_t j = 0; j < t->list[i]->input_count; j++) {
+				if (n->parents[j]->requires_grad) {
+					s = tensor_softmax_backward_add_to(n->value, n->node_op_settings.softmax.axis, n->gradient, n->parents[j]->gradient);
 					if (s != TENSOR_OK) {
 						return s;
 					}
