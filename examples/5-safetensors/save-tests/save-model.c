@@ -133,11 +133,11 @@ int main(void) {
 
 	tensor_free(inputs);
 	tensor_free(targets);
-  
-  s = model_save_safetensors(m, "./examples/5-safetensors/save-tests/mlp-housing.safetensors");
-  if (s != TENSOR_OK) {
-    tensor_error_handler_fn(tensor_last_tensor());
-  }
+
+	s = model_save_safetensors(m, "./examples/5-safetensors/save-tests/mlp-housing.safetensors");
+	if (s != TENSOR_OK) {
+		tensor_error_handler_fn(tensor_last_tensor());
+	}
 
 	model_free(m);
 	rng_free(rs);

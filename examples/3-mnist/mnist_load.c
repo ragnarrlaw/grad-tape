@@ -3,7 +3,7 @@
 #include <stdlib.h>
 
 int main(void) {
-	struct tensor *t = idx_loader("/home/bobby/playground/grad-tape/examples/3-mnist/data/mnist/t10k-images-idx3-ubyte");
+	struct tensor *t = idx_loader("./examples/3-mnist/data/mnist/t10k-images-idx3-ubyte");
 	if (t == NULL) {
 		tensor_error_handler_print(tensor_last_error());
 	}
@@ -17,7 +17,7 @@ int main(void) {
 	tensor_free(t);
 	t = NULL;
 
-	t = idx_loader("/home/bobby/playground/grad-tape/examples/3-mnist/data/mnist/t10k-labels-idx1-ubyte");
+	t = idx_loader("./examples/3-mnist/data/mnist/t10k-labels-idx1-ubyte");
 	if (t == NULL) {
 		tensor_error_handler_print(tensor_last_error());
 		return EXIT_FAILURE;
@@ -31,7 +31,7 @@ int main(void) {
 	tensor_free(t);
 	t = NULL;
 
-	t = idx_loader("/home/bobby/playground/grad-tape/examples/3-mnist/data/mnist/train-images-idx3-ubyte");
+	t = idx_loader("./examples/3-mnist/data/mnist/train-images-idx3-ubyte");
 	if (t == NULL) {
 		tensor_error_handler_print(tensor_last_error());
 		return EXIT_FAILURE;
@@ -45,7 +45,7 @@ int main(void) {
 	tensor_free(t);
 	t = NULL;
 
-	t = idx_loader("/home/bobby/playground/grad-tape/examples/3-mnist/data/mnist/train-labels-idx1-ubyte");
+	t = idx_loader("./examples/3-mnist/data/mnist/train-labels-idx1-ubyte");
 	if (t == NULL) {
 		tensor_error_handler_print(tensor_last_error());
 		return EXIT_FAILURE;

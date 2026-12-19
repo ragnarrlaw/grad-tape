@@ -55,7 +55,7 @@ void load_reversed_model(void) {
 		return;
 	}
 
-	s = model_load_safetensors(m, "/home/bobby/playground/grad-tape/examples/5-safetensors/load-tests/reversed.safetensors");
+	s = model_load_safetensors(m, "./examples/5-safetensors/load-tests/reversed.safetensors");
 	if (s != TENSOR_OK) {
 		tensor_error_handler_print(tensor_last_error());
 		model_free(m);
@@ -110,7 +110,7 @@ void load_gap_model(void) {
 		return;
 	}
 
-	s = model_load_safetensors(m, "/home/bobby/playground/grad-tape/examples/5-safetensors/load-tests/gap.safetensors");
+	s = model_load_safetensors(m, "./examples/5-safetensors/load-tests/gap.safetensors");
 	// this must fire, otherwise there is something wrong with the library
 	if (s != TENSOR_OK) {
 		tensor_error_handler_print(tensor_last_error());
@@ -157,7 +157,7 @@ void load_missing_model(void) {
 		return;
 	}
 
-	s = model_load_safetensors(m, "/home/bobby/playground/grad-tape/examples/5-safetensors/load-tests/missing.safetensors");
+	s = model_load_safetensors(m, "./examples/5-safetensors/load-tests/missing.safetensors");
 	// this must fire, otherwise there is something wrong with the library
 	if (s != TENSOR_OK) {
 		tensor_error_handler_print(tensor_last_error());
@@ -204,7 +204,7 @@ void load_transposed_model(void) {
 		return;
 	}
 
-	s = model_load_safetensors(m, "/home/bobby/playground/grad-tape/examples/5-safetensors/load-tests/transposed.safetensors");
+	s = model_load_safetensors(m, "./examples/5-safetensors/load-tests/transposed.safetensors");
 	// this must fire, otherwise there is something wrong with the library
 	if (s != TENSOR_OK) {
 		tensor_error_handler_print(tensor_last_error());

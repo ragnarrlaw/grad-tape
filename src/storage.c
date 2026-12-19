@@ -9,9 +9,9 @@
 #define FLAG_STORAGE_BORROWED (1u << 1) // (0000 0010)
 
 size_t align_size(size_t alignment, size_t size_in_bytes);
-void *block_alloc(size_t size_in_bytes);		 // allocate a contiguous block of size size_in_bytes
-void block_dealloc(void *ptr);		 // free the block pointed by ptr
-void block_dealloc_no_op(void *ptr); // performs no freeing, used for wrapping
+void *block_alloc(size_t size_in_bytes); // allocate a contiguous block of size size_in_bytes
+void block_dealloc(void *ptr);			 // free the block pointed by ptr
+void block_dealloc_no_op(void *ptr);	 // performs no freeing, used for wrapping
 
 size_t align_size(size_t alignment, size_t size) { return ((size + alignment - 1) / alignment) * alignment; }
 
@@ -89,10 +89,7 @@ void *block_alloc(size_t size_in_bytes) {
 
 void block_dealloc(void *ptr) { free(ptr); }
 
-void block_dealloc_no_op(void *ptr) {
-	(void)ptr;
-}
-
+void block_dealloc_no_op(void *ptr) { (void)ptr; }
 
 #ifdef TENSOR_CORE_TEST
 
@@ -241,7 +238,7 @@ static void test_storage_retain_returns_same_pointer(void) {
 static void test_storage_retain_release_counting(void) {
 	struct storage *s = storage_init(4 * sizeof(float));
 	REQUIRE_NOT_NULL(s);
-	storage_retain(s);  /* 2 */
+	storage_retain(s);	/* 2 */
 	storage_release(s); /* 1: must still be alive */
 	ASSERT_EQ_INT(atomic_load(&s->refs), 1);
 	float *values = (float *)s->block_ptr;
