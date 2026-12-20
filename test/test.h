@@ -49,6 +49,9 @@ bool test_tensor_matches(
 
 bool test_size_t_array_match(const char *file, const char *function, int line, const size_t *actual, const size_t *expected, size_t n);
 
+void grad_checker_run_tests(void);
+void tape_run_tests(void);
+void node_ops_run_tests(void);
 void error_run_tests(void);
 void storage_run_tests(void);
 void tensor_run_tests(void);

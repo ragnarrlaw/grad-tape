@@ -1,5 +1,7 @@
 #include "test.h"
+#include "internal.h"
 #include "lib.h"
+#include <inttypes.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -120,14 +122,23 @@ bool test_tensor_matches(
 			int64_t *t_data_ptr = (int64_t *)t->data_ptr;
 			int64_t *expected_values_ptr = (int64_t *)expected_values;
 			if (t_data_ptr[tmp] != expected_values_ptr[idx_flat]) {
-				test_fail(file, function, line, "tensor assert failed, floating point number comparison failed, expected: %ld, got: %ld", expected_values_ptr[idx_flat], t_data_ptr[tmp]);
+				test_fail(file, function, line, "tensor assert failed, int64_t number comparison failed, expected: %" PRId64 ", got: %" PRId64, expected_values_ptr[idx_flat], t_data_ptr[tmp]);
 				all_match = false;
 				max_mismatch_times--;
 			}
-		}
-
-		default:
-			break;
+		}; break;
+		case DATA_TYPE_UINT8: {
+			uint8_t *t_data_ptr = (uint8_t *)t->data_ptr;
+			uint8_t *expected_values_ptr = (uint8_t *)expected_values;
+			if (t_data_ptr[tmp] != expected_values_ptr[idx_flat]) {
+				test_fail(file, function, line, "tensor assert failed, uint8_t number comparison failed, expected: %" PRIu8 ", got: %" PRIu8, expected_values_ptr[idx_flat], t_data_ptr[tmp]);
+				all_match = false;
+				max_mismatch_times--;
+			}
+		}; break;
+		default: {
+			test_fail(file, function, line, "unknown datatype given: %s", tensor_dtype_to_char(t->dtype));
+		}; break;
 		}
 		for (size_t j = t->ndims; j-- > 0;) {
 			idx[j]++;

@@ -119,6 +119,7 @@ enum tensor_status grad_check(struct model *m, objective_fn obj_fn, void *ctx_ob
 				return tensor_last_error()->status;
 			}
 			if (loss->value->n_elements != 1) {
+				tensor_set_flat_from_f64(m->parameters[i].parameter->value, j, weight);
 				tape_free(t);
 				SET_ERROR_AND_RETURN_STATUS(TENSOR_ERR_SHAPE, "objective must return a scalar loss, got %zu elements", loss->value->n_elements);
 			}
@@ -264,10 +265,10 @@ void grad_check_report_status(const struct gradient_check_report *report) {
 #undef COLOR_GREEN
 #undef COLOR_RED
 
-#ifdef TENSOR_TEST
+#ifdef TENSOR_CORE_TEST
 
 #include "test.h"
 
 void grad_checker_run_tests(void) {}
 
-#endif /* ifdef TENSOR_TEST */
+#endif /* ifdef TENSOR_CORE_TEST */

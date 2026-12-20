@@ -1039,7 +1039,10 @@ enum tensor_status tape_backward(struct tape *t, struct node *loss) {
 		}; break;
 		case NODE_OP_SUM_ALL: {
 			float gradient_of_output = 0.0f;
-			tensor_item_f32(n->gradient, &gradient_of_output);
+			s = tensor_item_f32(n->gradient, &gradient_of_output);
+			if (s != TENSOR_OK) {
+				return s;
+			}
 			for (size_t j = 0; j < t->list[i]->input_count; j++) {
 				if (n->parents[j]->requires_grad) {
 					s = tensor_scalar_op_f32(n->parents[j]->gradient, n->parents[j]->gradient, gradient_of_output, TENSOR_BINARY_OP_ADD);
