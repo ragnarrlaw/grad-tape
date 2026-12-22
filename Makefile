@@ -40,7 +40,7 @@ $(BUILD)/run_tests: $(TEST_OBJECTS) test/test.c test/main.c
 	$(CC) $(CFLAGS) $(DEBUG) -DTENSOR_CORE_TEST -Itest $^ -o $@ $(LDLIBS)
 
 test: $(BUILD)/run_tests
-	./$(BUILD)/run_tests
+	ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=print_stacktrace=1 ./$(BUILD)/run_tests
 
 init:
 	mkdir -p $(BUILD)
@@ -51,18 +51,21 @@ clean:
 reset: clean init
 
 xor-mlp: $(SOURCES) examples/1-xor/xor.c
+	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(SAN) $(SOURCES) examples/1-xor/xor.c -o build/xor-mlp $(LDLIBS)
 
 run-xor-mlp: xor-mlp
 	./build/xor-mlp
 
 housing-neuron-gc: $(SOURCES) examples/2-housing/neuron-grad-check.c
+	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(SAN) $(SOURCES) examples/2-housing/neuron-grad-check.c -o build/housing-neuron-grad-check $(LDLIBS)
 
 run-housing-neuron-gc: housing-neuron-gc
 	./build/housing-neuron-grad-check
 
 housing-mlp: $(SOURCES) examples/2-housing/mlp.c
+	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(SAN) $(SOURCES) examples/2-housing/mlp.c -o build/housing-mlp $(LDLIBS)
 
 mnist-load: $(SOURCES) examples/3-mnist/mnist_load.c
@@ -72,6 +75,7 @@ run-mnist-load: mnist-load
 	./build/mnist-load
 
 mnist-train-asan: $(SOURCES) examples/3-mnist/mlp.c
+	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(SAN) $(SOURCES) examples/3-mnist/mlp.c -o build/mnist-train $(LDLIBS)
 
 run-mnist-train-asan: mnist-train-asan
@@ -93,18 +97,21 @@ run-housing-mlp: housing-mlp
 	./build/housing-mlp
 
 npy-format: $(SOURCES) examples/4-npy-format/save-tensor.c
+	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(SAN) $(SOURCES) examples/4-npy-format/save-tensor.c -o build/save-tensor-npy-format $(LDLIBS)
 
 run-npy-format: npy-format
 	./build/save-tensor-npy-format
 
 safetensors-format-save: $(SOURCES) examples/5-safetensors/save-tests/save-model.c
+	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(SAN) $(SOURCES) examples/5-safetensors/save-tests/save-model.c -o build/safetensors-format-save $(LDLIBS)
 
 run-safetensors-format-save: safetensors-format-save
 	./build/safetensors-format-save
 
 safetensors-format-load: $(SOURCES) examples/5-safetensors/load-tests/load-model.c
+	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(SAN) $(SOURCES) examples/5-safetensors/load-tests/load-model.c -o build/safetensors-format-load $(LDLIBS)
 
 run-safetensors-format-load: safetensors-format-load

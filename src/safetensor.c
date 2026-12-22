@@ -522,3 +522,372 @@ cleanup:
 	fclose(fp);
 	return s;
 }
+
+#ifdef TENSOR_CORE_TEST
+
+#include "test.h"
+
+#define SAFETENSORS_TEST_PATH "./build/test_tmp.safetensors"
+
+static struct node *st_test_param(struct model *m, const char *name, size_t rows, size_t cols, const float *values) {
+	struct tensor *v = tensor_init_from_f32_array(2, (size_t[2]){rows, cols}, rows * cols, values);
+	if (v == NULL) {
+		return NULL;
+	}
+	struct node *p = model_add_parameter(m, name, v);
+	if (p == NULL) {
+		tensor_free(v);
+	}
+	return p;
+}
+
+/* a two-parameter model: "w" [3,2] and "b" [1,2] */
+static struct model *st_test_model(const float *w_values, const float *b_values) {
+	struct model *m = model_init(DATA_TYPE_FLOAT32);
+	if (m == NULL) {
+		return NULL;
+	}
+	if (st_test_param(m, "w", 3, 2, w_values) == NULL || st_test_param(m, "b", 1, 2, b_values) == NULL) {
+		model_free(m);
+		return NULL;
+	}
+	return m;
+}
+
+/* writes: 8-byte little-endian header length, the JSON header, then the raw data */
+static bool st_write_raw_file(const char *path, const char *header, const void *data, size_t data_bytes) {
+	FILE *fp = fopen(path, "wb");
+	if (fp == NULL) {
+		return false;
+	}
+	uint64_t header_length = (uint64_t)strlen(header);
+	unsigned char length_bytes[8];
+	for (size_t i = 0; i < 8; i++) {
+		length_bytes[i] = (unsigned char)((header_length >> (8 * i)) & 0xFF);
+	}
+	bool ok = fwrite(length_bytes, 1, 8, fp) == 8;
+	ok = ok && fwrite(header, 1, (size_t)header_length, fp) == (size_t)header_length;
+	if (data_bytes > 0) {
+		ok = ok && fwrite(data, 1, data_bytes, fp) == data_bytes;
+	}
+	return (fclose(fp) == 0) && ok;
+}
+
+/* keeps only the first keep_bytes bytes of a file */
+static bool st_truncate_file(const char *path, size_t keep_bytes) {
+	FILE *fp = fopen(path, "rb");
+	if (fp == NULL) {
+		return false;
+	}
+	unsigned char *buffer = malloc(keep_bytes);
+	if (buffer == NULL) {
+		fclose(fp);
+		return false;
+	}
+	size_t read_bytes = fread(buffer, 1, keep_bytes, fp);
+	fclose(fp);
+	fp = fopen(path, "wb");
+	bool ok = (fp != NULL) && (fwrite(buffer, 1, read_bytes, fp) == read_bytes);
+	if (fp != NULL) {
+		ok = (fclose(fp) == 0) && ok;
+	}
+	free(buffer);
+	return ok && read_bytes == keep_bytes;
+}
+
+static long st_file_size(const char *path) {
+	FILE *fp = fopen(path, "rb");
+	if (fp == NULL) {
+		return -1;
+	}
+	fseek(fp, 0, SEEK_END);
+	long size = ftell(fp);
+	fclose(fp);
+	return size;
+}
+
+/* ---- round trip and file layout ------------------------------------------------------- */
+
+static void test_safetensors_round_trip_is_exact(void) {
+	const float w_values[6] = {0.123456789f, -2.5f, 3.0e-8f, 1.0e20f, -0.0f, 42.0f};
+	const float b_values[2] = {0.5f, -0.25f};
+	struct model *saved = st_test_model(w_values, b_values);
+	struct model *loaded = st_test_model((float[6]){0}, (float[2]){0});
+	REQUIRE_NOT_NULL(saved);
+	REQUIRE_NOT_NULL(loaded);
+
+	ASSERT_STATUS(model_save_safetensors(saved, SAFETENSORS_TEST_PATH), TENSOR_OK);
+	ASSERT_STATUS(model_load_safetensors(loaded, SAFETENSORS_TEST_PATH), TENSOR_OK);
+	/* tolerance 0: the bytes must come back exactly */
+	ASSERT_TENSOR(node_values(model_parameter_at(loaded, 0)), 2, ((size_t[2]){3, 2}), w_values, 0.0f);
+	ASSERT_TENSOR(node_values(model_parameter_at(loaded, 1)), 2, ((size_t[2]){1, 2}), b_values, 0.0f);
+
+	model_free(saved);
+	model_free(loaded);
+	remove(SAFETENSORS_TEST_PATH);
+}
+
+/* the format's own rules: 8-byte length, header padded to a multiple of 8, data after it */
+static void test_safetensors_file_layout(void) {
+	struct model *m = st_test_model((float[6]){1, 2, 3, 4, 5, 6}, (float[2]){7, 8});
+	REQUIRE_NOT_NULL(m);
+	ASSERT_STATUS(model_save_safetensors(m, SAFETENSORS_TEST_PATH), TENSOR_OK);
+
+	FILE *fp = fopen(SAFETENSORS_TEST_PATH, "rb");
+	REQUIRE_NOT_NULL(fp);
+	unsigned char length_bytes[8];
+	size_t read_bytes = fread(length_bytes, 1, 8, fp);
+	int first_header_char = fgetc(fp);
+	fclose(fp);
+	REQUIRE_TRUE(read_bytes == 8);
+	uint64_t header_length = 0;
+	for (size_t i = 0; i < 8; i++) {
+		header_length |= (uint64_t)length_bytes[i] << (8 * i);
+	}
+
+	ASSERT_TRUE((8 + header_length) % 8 == 0);
+	ASSERT_TRUE(first_header_char == '{');
+	/* 8 + header + 8 floats of data */
+	ASSERT_TRUE(st_file_size(SAFETENSORS_TEST_PATH) == (long)(8 + header_length + 8 * sizeof(float)));
+
+	model_free(m);
+	remove(SAFETENSORS_TEST_PATH);
+}
+
+/* a file written by hand (as another library would) loads correctly */
+static void test_safetensors_loads_hand_written_file(void) {
+	const float data[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+	/* parameters listed in reverse order of their data: the loader must sort by offset */
+	const char *header = "{\"b\":{\"dtype\":\"F32\",\"shape\":[1,2],\"data_offsets\":[24,32]},"
+						 "\"w\":{\"dtype\":\"F32\",\"shape\":[3,2],\"data_offsets\":[0,24]}}";
+	REQUIRE_TRUE(st_write_raw_file(SAFETENSORS_TEST_PATH, header, data, sizeof(data)));
+	struct model *m = st_test_model((float[6]){0}, (float[2]){0});
+	REQUIRE_NOT_NULL(m);
+
+	ASSERT_STATUS(model_load_safetensors(m, SAFETENSORS_TEST_PATH), TENSOR_OK);
+	ASSERT_TENSOR(node_values(model_parameter_at(m, 0)), 2, ((size_t[2]){3, 2}), ((float[6]){1, 2, 3, 4, 5, 6}), 0.0f);
+	ASSERT_TENSOR(node_values(model_parameter_at(m, 1)), 2, ((size_t[2]){1, 2}), ((float[2]){7, 8}), 0.0f);
+	model_free(m);
+	remove(SAFETENSORS_TEST_PATH);
+}
+
+/* PyTorch saves a bias as [n] and a scalar as []: both must load into Hosea's 2-D shapes */
+static void test_safetensors_accepts_1d_and_scalar_shapes(void) {
+	const float data[3] = {1.5f, -2.5f, 9.0f};
+	const char *header = "{\"b\":{\"dtype\":\"F32\",\"shape\":[2],\"data_offsets\":[0,8]},"
+						 "\"s\":{\"dtype\":\"F32\",\"shape\":[],\"data_offsets\":[8,12]}}";
+	REQUIRE_TRUE(st_write_raw_file(SAFETENSORS_TEST_PATH, header, data, sizeof(data)));
+	struct model *m = model_init(DATA_TYPE_FLOAT32);
+	REQUIRE_NOT_NULL(m);
+	struct node *b = st_test_param(m, "b", 1, 2, (float[2]){0});
+	struct node *s = st_test_param(m, "s", 1, 1, (float[1]){0});
+	REQUIRE_NOT_NULL(b);
+	REQUIRE_NOT_NULL(s);
+
+	ASSERT_STATUS(model_load_safetensors(m, SAFETENSORS_TEST_PATH), TENSOR_OK);
+	ASSERT_TENSOR(node_values(b), 2, ((size_t[2]){1, 2}), ((float[2]){1.5f, -2.5f}), 0.0f);
+	ASSERT_TENSOR(node_values(s), 2, ((size_t[2]){1, 1}), ((float[1]){9.0f}), 0.0f);
+	model_free(m);
+	remove(SAFETENSORS_TEST_PATH);
+}
+
+/* ---- save errors ---------------------------------------------------------------------- */
+
+static void test_safetensors_save_rejects_bad_arguments(void) {
+	struct model *m = st_test_model((float[6]){0}, (float[2]){0});
+	struct model *empty = model_init(DATA_TYPE_FLOAT32);
+	REQUIRE_NOT_NULL(m);
+	REQUIRE_NOT_NULL(empty);
+
+	test_silence_errors();
+	ASSERT_STATUS(model_save_safetensors(NULL, SAFETENSORS_TEST_PATH), TENSOR_ERR_ARGUMENT);
+	ASSERT_STATUS(model_save_safetensors(m, NULL), TENSOR_ERR_ARGUMENT);
+	ASSERT_STATUS(model_save_safetensors(m, ""), TENSOR_ERR_ARGUMENT);
+	ASSERT_STATUS(model_save_safetensors(empty, SAFETENSORS_TEST_PATH), TENSOR_ERR_ARGUMENT);
+	test_restore_errors();
+
+	model_free(m);
+	model_free(empty);
+}
+
+static void test_safetensors_save_to_unwritable_path(void) {
+	struct model *m = st_test_model((float[6]){0}, (float[2]){0});
+	REQUIRE_NOT_NULL(m);
+	const char *bad_path = "build/this_directory_does_not_exist/model.safetensors";
+
+	test_silence_errors();
+	ASSERT_STATUS(model_save_safetensors(m, bad_path), TENSOR_ERR_IO);
+	test_restore_errors();
+	ASSERT_TRUE(st_file_size(bad_path) < 0); /* no partial file left behind */
+	model_free(m);
+}
+
+/* ---- load: the file doesn't match the model ------------------------------------------- */
+
+static void test_safetensors_load_shape_mismatch(void) {
+	struct model *saved = st_test_model((float[6]){1, 2, 3, 4, 5, 6}, (float[2]){7, 8});
+	REQUIRE_NOT_NULL(saved);
+	ASSERT_STATUS(model_save_safetensors(saved, SAFETENSORS_TEST_PATH), TENSOR_OK);
+
+	/* same names, but w is [2,3] instead of [3,2] */
+	struct model *other = model_init(DATA_TYPE_FLOAT32);
+	REQUIRE_NOT_NULL(other);
+	REQUIRE_NOT_NULL(st_test_param(other, "w", 2, 3, (float[6]){0}));
+	REQUIRE_NOT_NULL(st_test_param(other, "b", 1, 2, (float[2]){0}));
+
+	test_silence_errors();
+	ASSERT_STATUS(model_load_safetensors(other, SAFETENSORS_TEST_PATH), TENSOR_ERR_SHAPE);
+	test_restore_errors();
+
+	model_free(saved);
+	model_free(other);
+	remove(SAFETENSORS_TEST_PATH);
+}
+
+static void test_safetensors_load_parameter_set_mismatch(void) {
+	struct model *saved = st_test_model((float[6]){1, 2, 3, 4, 5, 6}, (float[2]){7, 8});
+	REQUIRE_NOT_NULL(saved);
+	ASSERT_STATUS(model_save_safetensors(saved, SAFETENSORS_TEST_PATH), TENSOR_OK);
+
+	/* the model has a third parameter the file doesn't contain */
+	struct model *more = st_test_model((float[6]){0}, (float[2]){0});
+	REQUIRE_NOT_NULL(more);
+	REQUIRE_NOT_NULL(st_test_param(more, "extra", 1, 1, (float[1]){0}));
+	/* the model is missing a parameter the file contains */
+	struct model *fewer = model_init(DATA_TYPE_FLOAT32);
+	REQUIRE_NOT_NULL(fewer);
+	REQUIRE_NOT_NULL(st_test_param(fewer, "w", 3, 2, (float[6]){0}));
+	/* same shapes, different name */
+	struct model *renamed = model_init(DATA_TYPE_FLOAT32);
+	REQUIRE_NOT_NULL(renamed);
+	REQUIRE_NOT_NULL(st_test_param(renamed, "w", 3, 2, (float[6]){0}));
+	REQUIRE_NOT_NULL(st_test_param(renamed, "bias", 1, 2, (float[2]){0}));
+
+	test_silence_errors();
+	ASSERT_STATUS(model_load_safetensors(more, SAFETENSORS_TEST_PATH), TENSOR_ERR_FORMAT);
+	ASSERT_STATUS(model_load_safetensors(fewer, SAFETENSORS_TEST_PATH), TENSOR_ERR_FORMAT);
+	ASSERT_STATUS(model_load_safetensors(renamed, SAFETENSORS_TEST_PATH), TENSOR_ERR_FORMAT);
+	test_restore_errors();
+
+	model_free(saved);
+	model_free(more);
+	model_free(fewer);
+	model_free(renamed);
+	remove(SAFETENSORS_TEST_PATH);
+}
+
+/* ---- load: malformed files ------------------------------------------------------------ */
+
+struct st_bad_case {
+	const char *description;
+	const char *header;
+	size_t data_bytes;
+	enum tensor_status expected;
+};
+
+static void test_safetensors_load_rejects_malformed_headers(void) {
+	const float data[8] = {0};
+	const struct st_bad_case cases[] = {
+		{"unsupported dtype", "{\"w\":{\"dtype\":\"F16\",\"shape\":[3,2],\"data_offsets\":[0,24]},\"b\":{\"dtype\":\"F32\",\"shape\":[1,2],\"data_offsets\":[24,32]}}", 32, TENSOR_ERR_DTYPE},
+		{"gap between tensors", "{\"w\":{\"dtype\":\"F32\",\"shape\":[3,2],\"data_offsets\":[0,24]},\"b\":{\"dtype\":\"F32\",\"shape\":[1,2],\"data_offsets\":[28,36]}}", 36, TENSOR_ERR_FORMAT},
+		{"overlapping tensors", "{\"w\":{\"dtype\":\"F32\",\"shape\":[3,2],\"data_offsets\":[0,24]},\"b\":{\"dtype\":\"F32\",\"shape\":[1,2],\"data_offsets\":[16,24]}}", 32, TENSOR_ERR_FORMAT},
+		{"offsets disagree with the shape", "{\"w\":{\"dtype\":\"F32\",\"shape\":[3,2],\"data_offsets\":[0,20]},\"b\":{\"dtype\":\"F32\",\"shape\":[1,2],\"data_offsets\":[20,28]}}", 28, TENSOR_ERR_FORMAT},
+		{"offsets past the end of the data", "{\"w\":{\"dtype\":\"F32\",\"shape\":[3,2],\"data_offsets\":[0,24]},\"b\":{\"dtype\":\"F32\",\"shape\":[1,2],\"data_offsets\":[24,32]}}", 28, TENSOR_ERR_FORMAT},
+		{"extra trailing data", "{\"w\":{\"dtype\":\"F32\",\"shape\":[3,2],\"data_offsets\":[0,24]},\"b\":{\"dtype\":\"F32\",\"shape\":[1,2],\"data_offsets\":[24,32]}}", 36, TENSOR_ERR_FORMAT},
+		{"missing data_offsets", "{\"w\":{\"dtype\":\"F32\",\"shape\":[3,2]},\"b\":{\"dtype\":\"F32\",\"shape\":[1,2],\"data_offsets\":[24,32]}}", 32, TENSOR_ERR_FORMAT},
+		{"duplicate key", "{\"w\":{\"dtype\":\"F32\",\"shape\":[3,2],\"data_offsets\":[0,24]},\"w\":{\"dtype\":\"F32\",\"shape\":[3,2],\"data_offsets\":[0,24]},\"b\":{\"dtype\":\"F32\",\"shape\":[1,2],\"data_offsets\":[24,32]}}", 32, TENSOR_ERR_FORMAT},
+		{"header is not an object", "[1,2,3]", 0, TENSOR_ERR_FORMAT},
+		{"broken JSON", "{\"w\":{\"dtype\":", 0, TENSOR_ERR_FORMAT},
+	};
+	unsigned char padded[40] = {0}; /* data buffer large enough for every case */
+	memcpy(padded, data, sizeof(data));
+
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		REQUIRE_TRUE(st_write_raw_file(SAFETENSORS_TEST_PATH, cases[i].header, padded, cases[i].data_bytes));
+		struct model *m = st_test_model((float[6]){0}, (float[2]){0});
+		REQUIRE_NOT_NULL(m);
+		test_silence_errors();
+		enum tensor_status s = model_load_safetensors(m, SAFETENSORS_TEST_PATH);
+		test_restore_errors();
+		if (s != cases[i].expected) {
+			test_fail(__FILE__, __func__, __LINE__, "case '%s': expected %s, got %s", cases[i].description, tensor_status_name(cases[i].expected), tensor_status_name(s));
+		}
+		model_free(m);
+	}
+	remove(SAFETENSORS_TEST_PATH);
+}
+
+static void test_safetensors_load_rejects_broken_files(void) {
+	struct model *saved = st_test_model((float[6]){1, 2, 3, 4, 5, 6}, (float[2]){7, 8});
+	struct model *m = st_test_model((float[6]){0}, (float[2]){0});
+	REQUIRE_NOT_NULL(saved);
+	REQUIRE_NOT_NULL(m);
+
+	test_silence_errors();
+	/* no such file */
+	ASSERT_STATUS(model_load_safetensors(m, "build/no_such_file.safetensors"), TENSOR_ERR_IO);
+
+	/* shorter than the 8-byte length field */
+	ASSERT_STATUS(model_save_safetensors(saved, SAFETENSORS_TEST_PATH), TENSOR_OK);
+	REQUIRE_TRUE(st_truncate_file(SAFETENSORS_TEST_PATH, 5));
+	ASSERT_TRUE(model_load_safetensors(m, SAFETENSORS_TEST_PATH) != TENSOR_OK);
+
+	/* the length field promises more header than the file holds */
+	REQUIRE_TRUE(st_write_raw_file(SAFETENSORS_TEST_PATH, "{}", NULL, 0));
+	FILE *fp = fopen(SAFETENSORS_TEST_PATH, "r+b");
+	REQUIRE_NOT_NULL(fp);
+	unsigned char huge_length[8] = {0xFF, 0xFF, 0, 0, 0, 0, 0, 0};
+	fwrite(huge_length, 1, 8, fp);
+	fclose(fp);
+	ASSERT_STATUS(model_load_safetensors(m, SAFETENSORS_TEST_PATH), TENSOR_ERR_FORMAT);
+	test_restore_errors();
+
+	model_free(saved);
+	model_free(m);
+	remove(SAFETENSORS_TEST_PATH);
+}
+
+/*
+ * A valid header with the data cut short. The loader checks every offset against the
+ * real file size before reading, so this must fail during validation, with the model untouched.
+ */
+static void test_safetensors_truncated_data_fails_cleanly(void) {
+	struct model *saved = st_test_model((float[6]){1, 2, 3, 4, 5, 6}, (float[2]){7, 8});
+	struct model *m = st_test_model((float[6]){-1, -1, -1, -1, -1, -1}, (float[2]){-1, -1});
+	REQUIRE_NOT_NULL(saved);
+	REQUIRE_NOT_NULL(m);
+	ASSERT_STATUS(model_save_safetensors(saved, SAFETENSORS_TEST_PATH), TENSOR_OK);
+	long full_size = st_file_size(SAFETENSORS_TEST_PATH);
+	REQUIRE_TRUE(full_size > 4);
+	REQUIRE_TRUE(st_truncate_file(SAFETENSORS_TEST_PATH, (size_t)full_size - 4)); /* lose the last float */
+
+	test_silence_errors();
+	ASSERT_TRUE(model_load_safetensors(m, SAFETENSORS_TEST_PATH) != TENSOR_OK);
+	test_restore_errors();
+
+	/* atomic load: the model must still hold its old values */
+	ASSERT_TENSOR(node_values(model_parameter_at(m, 0)), 2, ((size_t[2]){3, 2}), ((float[6]){-1, -1, -1, -1, -1, -1}), 0.0f);
+	ASSERT_TENSOR(node_values(model_parameter_at(m, 1)), 2, ((size_t[2]){1, 2}), ((float[2]){-1, -1}), 0.0f);
+
+	model_free(saved);
+	model_free(m);
+	remove(SAFETENSORS_TEST_PATH);
+}
+
+void safetensors_run_tests(void) {
+	RUN_TEST(test_safetensors_round_trip_is_exact);
+	RUN_TEST(test_safetensors_file_layout);
+	RUN_TEST(test_safetensors_loads_hand_written_file);
+	RUN_TEST(test_safetensors_accepts_1d_and_scalar_shapes);
+	RUN_TEST(test_safetensors_save_rejects_bad_arguments);
+	RUN_TEST(test_safetensors_save_to_unwritable_path);
+	RUN_TEST(test_safetensors_load_shape_mismatch);
+	RUN_TEST(test_safetensors_load_parameter_set_mismatch);
+	RUN_TEST(test_safetensors_load_rejects_malformed_headers);
+	RUN_TEST(test_safetensors_load_rejects_broken_files);
+	RUN_TEST(test_safetensors_truncated_data_fails_cleanly);
+}
+
+#undef SAFETENSORS_TEST_PATH
+
+#endif /* ifdef TENSOR_CORE_TEST */

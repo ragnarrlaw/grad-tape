@@ -135,3 +135,306 @@ enum tensor_status model_sgd_update(struct model *m, double learning_rate) {
 enum tensor_status model_save_safetensors(const struct model *m, const char *path) { return save_safetensors(m, path); }
 
 enum tensor_status model_load_safetensors(struct model *m, const char *path) { return load_safetensors(m, path); }
+
+#ifdef TENSOR_CORE_TEST
+
+#include "test.h"
+
+static struct node *model_test_input(struct tape *t, size_t rows, size_t cols, const float *values) {
+	struct tensor *v = tensor_init_from_f32_array(2, (size_t[2]){rows, cols}, rows * cols, values);
+	if (v == NULL) {
+		return NULL;
+	}
+	struct node *n = node_init_input(t, v);
+	if (n == NULL) {
+		tensor_free(v);
+	}
+	return n;
+}
+
+static struct tensor *model_test_f32(size_t rows, size_t cols, const float *values) { return tensor_init_from_f32_array(2, (size_t[2]){rows, cols}, rows * cols, values); }
+
+/* ---- init ---------------------------------------------------------------------------- */
+
+static void test_model_init_rejects_non_float(void) {
+	test_silence_errors();
+	struct model *m = model_init(DATA_TYPE_INT64);
+	ASSERT_TRUE(m == NULL);
+	ASSERT_LAST_ERROR(TENSOR_ERR_DTYPE);
+	test_restore_errors();
+}
+
+static void test_model_init_empty(void) {
+	struct model *m = model_init(DATA_TYPE_FLOAT32);
+	REQUIRE_NOT_NULL(m);
+	ASSERT_EQ_SIZE_T(model_parameter_count(m), 0);
+	enum tensor_data_type dtype = DATA_TYPE_INT64;
+	ASSERT_STATUS(model_datatype(m, &dtype), TENSOR_OK);
+	ASSERT_TRUE(dtype == DATA_TYPE_FLOAT32);
+	model_free(m);
+}
+
+static void test_model_free_null(void) {
+	model_free(NULL);
+	ASSERT_TRUE(true);
+}
+
+/* ---- adding parameters ---------------------------------------------------------------- */
+
+static void test_model_add_and_get_parameter(void) {
+	struct model *m = model_init(DATA_TYPE_FLOAT32);
+	REQUIRE_NOT_NULL(m);
+	struct tensor *v = model_test_f32(1, 3, (float[3]){1, 2, 3});
+	REQUIRE_NOT_NULL(v);
+	struct node *p = model_add_parameter(m, "w", v);
+	REQUIRE_NOT_NULL(p);
+
+	ASSERT_EQ_SIZE_T(model_parameter_count(m), 1);
+	ASSERT_TRUE(model_parameter_at(m, 0) == p);
+	ASSERT_TRUE(node_requires_gradients(p) == true);
+	ASSERT_TENSOR(node_values(p), 2, ((size_t[2]){1, 3}), ((float[3]){1, 2, 3}), 0.0f);
+	/* a fresh parameter starts with zero gradients */
+	ASSERT_TENSOR(node_gradients(p), 2, ((size_t[2]){1, 3}), ((float[3]){0, 0, 0}), 0.0f);
+	model_free(m);
+}
+
+/* 25 parameters: past the initial capacity of 10, so the list must grow twice */
+static void test_model_grows_past_capacity(void) {
+	struct model *m = model_init(DATA_TYPE_FLOAT32);
+	REQUIRE_NOT_NULL(m);
+	for (size_t i = 0; i < 25; i++) {
+		char name[16];
+		snprintf(name, sizeof(name), "p%zu", i);
+		struct tensor *v = model_test_f32(1, 1, (float[1]){(float)i});
+		REQUIRE_NOT_NULL(v);
+		REQUIRE_NOT_NULL(model_add_parameter(m, name, v));
+	}
+	ASSERT_EQ_SIZE_T(model_parameter_count(m), 25);
+	/* order and values survived both reallocations */
+	for (size_t i = 0; i < 25; i++) {
+		double value = -1.0;
+		ASSERT_STATUS(tensor_get_flat_as_f64(node_values(model_parameter_at(m, i)), 0, &value), TENSOR_OK);
+		ASSERT_EQ_FLOAT(value, (double)i, 0.0);
+	}
+	/* the names survived too: re-adding an old name must be rejected */
+	struct tensor *duplicate = model_test_f32(1, 1, (float[1]){0});
+	REQUIRE_NOT_NULL(duplicate);
+	test_silence_errors();
+	ASSERT_TRUE(model_add_parameter(m, "p17", duplicate) == NULL);
+	test_restore_errors();
+	tensor_free(duplicate); /* failure leaves ownership with the caller */
+	model_free(m);
+}
+
+static void test_model_rejects_duplicate_name(void) {
+	struct model *m = model_init(DATA_TYPE_FLOAT32);
+	REQUIRE_NOT_NULL(m);
+	struct tensor *first = model_test_f32(1, 1, (float[1]){1});
+	struct tensor *second = model_test_f32(1, 1, (float[1]){2});
+	REQUIRE_NOT_NULL(first);
+	REQUIRE_NOT_NULL(second);
+	REQUIRE_NOT_NULL(model_add_parameter(m, "w", first));
+
+	test_silence_errors();
+	ASSERT_TRUE(model_add_parameter(m, "w", second) == NULL);
+	ASSERT_LAST_ERROR(TENSOR_ERR_ARGUMENT);
+	test_restore_errors();
+	ASSERT_EQ_SIZE_T(model_parameter_count(m), 1);
+
+	tensor_free(second);
+	model_free(m);
+}
+
+/* the longest legal name is PARAMETER_NAME_LENGTH - 1 characters (room for the '\0') */
+static void test_model_name_length_boundaries(void) {
+	struct model *m = model_init(DATA_TYPE_FLOAT32);
+	REQUIRE_NOT_NULL(m);
+	char longest_ok[PARAMETER_NAME_LENGTH];
+	memset(longest_ok, 'a', PARAMETER_NAME_LENGTH - 1);
+	longest_ok[PARAMETER_NAME_LENGTH - 1] = '\0';
+	char one_too_long[PARAMETER_NAME_LENGTH + 1];
+	memset(one_too_long, 'b', PARAMETER_NAME_LENGTH);
+	one_too_long[PARAMETER_NAME_LENGTH] = '\0';
+
+	struct tensor *a = model_test_f32(1, 1, (float[1]){1});
+	struct tensor *b = model_test_f32(1, 1, (float[1]){2});
+	struct tensor *c = model_test_f32(1, 1, (float[1]){3});
+	REQUIRE_NOT_NULL(a);
+	REQUIRE_NOT_NULL(b);
+	REQUIRE_NOT_NULL(c);
+
+	ASSERT_TRUE(model_add_parameter(m, longest_ok, a) != NULL);
+
+	test_silence_errors();
+	ASSERT_TRUE(model_add_parameter(m, one_too_long, b) == NULL);
+	ASSERT_LAST_ERROR(TENSOR_ERR_ARGUMENT);
+	ASSERT_TRUE(model_add_parameter(m, "", c) == NULL);
+	ASSERT_LAST_ERROR(TENSOR_ERR_ARGUMENT);
+	test_restore_errors();
+
+	ASSERT_EQ_SIZE_T(model_parameter_count(m), 1);
+	tensor_free(b);
+	tensor_free(c);
+	model_free(m);
+}
+
+static void test_model_add_rejects_bad_arguments(void) {
+	struct model *m = model_init(DATA_TYPE_FLOAT32);
+	REQUIRE_NOT_NULL(m);
+	struct tensor *f = model_test_f32(1, 1, (float[1]){1});
+	struct tensor *ints = tensor_init(DATA_TYPE_INT64, 2, (size_t[2]){1, 1});
+	REQUIRE_NOT_NULL(f);
+	REQUIRE_NOT_NULL(ints);
+
+	test_silence_errors();
+	ASSERT_TRUE(model_add_parameter(NULL, "w", f) == NULL);
+	ASSERT_LAST_ERROR(TENSOR_ERR_ARGUMENT);
+	ASSERT_TRUE(model_add_parameter(m, NULL, f) == NULL);
+	ASSERT_LAST_ERROR(TENSOR_ERR_ARGUMENT);
+	ASSERT_TRUE(model_add_parameter(m, "w", NULL) == NULL);
+	ASSERT_LAST_ERROR(TENSOR_ERR_ARGUMENT);
+	ASSERT_TRUE(model_add_parameter(m, "w", ints) == NULL); /* int64 tensor in a float32 model */
+	ASSERT_LAST_ERROR(TENSOR_ERR_DTYPE);
+	test_restore_errors();
+
+	ASSERT_EQ_SIZE_T(model_parameter_count(m), 0);
+	tensor_free(f);
+	tensor_free(ints);
+	model_free(m);
+}
+
+static void test_model_parameter_at_out_of_range(void) {
+	struct model *m = model_init(DATA_TYPE_FLOAT32);
+	REQUIRE_NOT_NULL(m);
+	struct tensor *v = model_test_f32(1, 1, (float[1]){1});
+	REQUIRE_NOT_NULL(v);
+	REQUIRE_NOT_NULL(model_add_parameter(m, "w", v));
+
+	test_silence_errors();
+	ASSERT_TRUE(model_parameter_at(m, 1) == NULL); /* index == count */
+	ASSERT_LAST_ERROR(TENSOR_ERR_ARGUMENT);
+	ASSERT_TRUE(model_parameter_at(NULL, 0) == NULL);
+	ASSERT_LAST_ERROR(TENSOR_ERR_ARGUMENT);
+	test_restore_errors();
+	model_free(m);
+}
+
+/* ---- rollback ------------------------------------------------------------------------- */
+
+static void test_model_rollback(void) {
+	struct model *m = model_init(DATA_TYPE_FLOAT32);
+	REQUIRE_NOT_NULL(m);
+	for (size_t i = 0; i < 5; i++) {
+		char name[16];
+		snprintf(name, sizeof(name), "p%zu", i);
+		struct tensor *v = model_test_f32(1, 1, (float[1]){(float)i});
+		REQUIRE_NOT_NULL(v);
+		REQUIRE_NOT_NULL(model_add_parameter(m, name, v));
+	}
+
+	ASSERT_STATUS(model_rollback(m, 3), TENSOR_OK);
+	ASSERT_EQ_SIZE_T(model_parameter_count(m), 3);
+
+	/* p3's name is free again */
+	struct tensor *again = model_test_f32(1, 1, (float[1]){30});
+	REQUIRE_NOT_NULL(again);
+	ASSERT_TRUE(model_add_parameter(m, "p3", again) != NULL);
+
+	test_silence_errors();
+	ASSERT_STATUS(model_rollback(m, 10), TENSOR_ERR_ARGUMENT); /* mark past the count */
+	test_restore_errors();
+	ASSERT_EQ_SIZE_T(model_parameter_count(m), 4);
+
+	/* rolling back to the current count is a no-op */
+	ASSERT_STATUS(model_rollback(m, 4), TENSOR_OK);
+	ASSERT_EQ_SIZE_T(model_parameter_count(m), 4);
+	model_free(m);
+}
+
+/* ---- zero_grad and sgd ---------------------------------------------------------------- */
+
+/* runs loss = sum(w * c), so w's gradient becomes exactly c */
+static enum tensor_status model_test_set_gradient(struct node *w, const float *c_values, size_t cols) {
+	struct tape *t = tape_init(4);
+	if (t == NULL) {
+		return tensor_last_error()->status;
+	}
+	struct node *c = model_test_input(t, 1, cols, c_values);
+	struct node *loss = node_op_sum_all(t, node_op_mul(t, w, c));
+	enum tensor_status s = (loss == NULL) ? tensor_last_error()->status : tape_backward(t, loss);
+	tape_free(t);
+	return s;
+}
+
+static void test_model_zero_grad(void) {
+	struct model *m = model_init(DATA_TYPE_FLOAT32);
+	REQUIRE_NOT_NULL(m);
+	struct tensor *v = model_test_f32(1, 3, (float[3]){1, 2, 3});
+	REQUIRE_NOT_NULL(v);
+	struct node *w = model_add_parameter(m, "w", v);
+	REQUIRE_NOT_NULL(w);
+
+	ASSERT_STATUS(model_test_set_gradient(w, (float[3]){0.5f, -1.0f, 2.0f}, 3), TENSOR_OK);
+	ASSERT_TENSOR(node_gradients(w), 2, ((size_t[2]){1, 3}), ((float[3]){0.5f, -1.0f, 2.0f}), 0.0f);
+
+	ASSERT_STATUS(model_zero_grad(m), TENSOR_OK);
+	ASSERT_TENSOR(node_gradients(w), 2, ((size_t[2]){1, 3}), ((float[3]){0, 0, 0}), 0.0f);
+	model_free(m);
+}
+
+static void test_model_sgd_update_exact(void) {
+	struct model *m = model_init(DATA_TYPE_FLOAT32);
+	REQUIRE_NOT_NULL(m);
+	struct tensor *v = model_test_f32(1, 3, (float[3]){1, 2, 3});
+	REQUIRE_NOT_NULL(v);
+	struct node *w = model_add_parameter(m, "w", v);
+	REQUIRE_NOT_NULL(w);
+
+	ASSERT_STATUS(model_test_set_gradient(w, (float[3]){0.5f, -1.0f, 2.0f}, 3), TENSOR_OK);
+	ASSERT_STATUS(model_sgd_update(m, 0.1), TENSOR_OK);
+	/* w - 0.1 * g = {1 - 0.05, 2 + 0.1, 3 - 0.2} */
+	ASSERT_TENSOR(node_values(w), 2, ((size_t[2]){1, 3}), ((float[3]){0.95f, 2.1f, 2.8f}), 1e-6f);
+	/* the update doesn't touch the gradients */
+	ASSERT_TENSOR(node_gradients(w), 2, ((size_t[2]){1, 3}), ((float[3]){0.5f, -1.0f, 2.0f}), 0.0f);
+	model_free(m);
+}
+
+static void test_model_sgd_rejects_bad_learning_rates(void) {
+	struct model *m = model_init(DATA_TYPE_FLOAT32);
+	REQUIRE_NOT_NULL(m);
+	struct tensor *v = model_test_f32(1, 3, (float[3]){1, 2, 3});
+	REQUIRE_NOT_NULL(v);
+	struct node *w = model_add_parameter(m, "w", v);
+	REQUIRE_NOT_NULL(w);
+	ASSERT_STATUS(model_test_set_gradient(w, (float[3]){1, 1, 1}, 3), TENSOR_OK);
+
+	const double bad_rates[4] = {0.0, -0.1, NAN, INFINITY};
+	test_silence_errors();
+	for (size_t i = 0; i < 4; i++) {
+		ASSERT_STATUS(model_sgd_update(m, bad_rates[i]), TENSOR_ERR_ARGUMENT);
+	}
+	ASSERT_STATUS(model_sgd_update(NULL, 0.1), TENSOR_ERR_ARGUMENT);
+	test_restore_errors();
+
+	/* nothing moved */
+	ASSERT_TENSOR(node_values(w), 2, ((size_t[2]){1, 3}), ((float[3]){1, 2, 3}), 0.0f);
+	model_free(m);
+}
+
+void model_run_tests(void) {
+	RUN_TEST(test_model_init_rejects_non_float);
+	RUN_TEST(test_model_init_empty);
+	RUN_TEST(test_model_free_null);
+	RUN_TEST(test_model_add_and_get_parameter);
+	RUN_TEST(test_model_grows_past_capacity);
+	RUN_TEST(test_model_rejects_duplicate_name);
+	RUN_TEST(test_model_name_length_boundaries);
+	RUN_TEST(test_model_add_rejects_bad_arguments);
+	RUN_TEST(test_model_parameter_at_out_of_range);
+	RUN_TEST(test_model_rollback);
+	RUN_TEST(test_model_zero_grad);
+	RUN_TEST(test_model_sgd_update_exact);
+	RUN_TEST(test_model_sgd_rejects_bad_learning_rates);
+}
+
+#endif /* ifdef TENSOR_CORE_TEST */

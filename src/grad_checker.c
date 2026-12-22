@@ -577,7 +577,6 @@ static void test_grad_checker_restores_weights_and_obj_on_errors(void) {
 		.first_call_scale = 1.0,
 	};
 
-	// it should return TENSOR_OK since there was no error rather the function itself returned NULL on it's own
 	ASSERT_STATUS(grad_check(m, non_scalar_on_second_call_objective, &ctx, NULL, &report), TENSOR_ERR_SHAPE);
 	ASSERT_TENSOR(node_values(w), 2, ((size_t[2]){1, 3}), ((float[3]){0.4, 0.1, 0.2}), 0.0000f);
 
