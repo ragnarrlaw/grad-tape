@@ -5,6 +5,5 @@ CompileFlags:
     -I/<path-to-repo>/grad-tape/src/loader,
     -I/<path-to-repo>/grad-tape/src/json,
     -I/<path-to-repo>/grad-tape/test,
-    -Iinclude,
-    -Isrc,
+    -I/<path-to-repo>/grad-tape/embed/lua-5.5.1/src,
   ]
