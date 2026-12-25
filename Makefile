@@ -4,6 +4,9 @@ LDLIBS := -lm
 BUILD  := build
 SAN := -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=undefined -fno-omit-frame-pointer -g -O1
 DEBUG  := $(SAN)
+LUA_DIR := embed/lua-5.5.1
+LUA_LIB := $(LUA_DIR)/src/liblua.a
+
 # if you make a new file add it to this as well
 SOURCES := src/error.c \
            src/internal.c \
@@ -116,6 +119,15 @@ safetensors-format-load: $(SOURCES) examples/5-safetensors/load-tests/load-model
 
 run-safetensors-format-load: safetensors-format-load
 	./build/safetensors-format-load
+
+$(LUA_LIB):
+	$(MAKE) -C $(LUA_DIR) linux
+
+BINDING_SOURCES := lua/bind.c lua/main.c
+
+$(BUILD)/libhosea: $(BINDING_SOURCES) $(BUILD)/libhosea.a $(LUA_LIB)
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) -O2 -I$(LUA_DIR)/src $(BINDING_SOURCES) $(BUILD)/libhosea.a $(LUA_LIB) -o $@ $(LDLIBS)
 
 .PHONY: clean test reset 
 -include $(OBJECTS:.o=.d) $(TEST_OBJECTS:.o=.d)
